@@ -66,7 +66,8 @@ export class LessonRepository {
         const listed = catalog.chapters.some(c => c.lessons.some(e => e.id === id));
         if (!listed) throw new Error(`Lesson "${id}" is not in the catalog.`);
         const lesson = await this.#fetchJson(this.baseUrl + id + '.json');
-        const errors = this.validator.validateLesson(lesson, catalog);
+        // expectedId: the lesson file must claim the id that was requested.
+        const errors = this.validator.validateLesson(lesson, catalog, { expectedId: id });
         if (errors.length) throw new Error(`Invalid lesson content "${id}": ${errors[0]}`);
         return lesson;
       })();

@@ -1,6 +1,6 @@
 # AI Chess Tutor — Product and Implementation Plan
 
-**Status:** M0–M2 delivered — playable board (M0), robust board UX with replay, import/export and hardening (M1, plus an M1.5 stabilisation pass), and a data-driven offline beginner chapter of five lessons with graduated hints (M2). Next: M3 verified analysis engine.  
+**Status:** M0–M2 delivered — playable board (M0), robust board UX with replay, import/export and hardening (M1, plus an M1.5 stabilisation pass), and a data-driven beginner chapter of five lessons with graduated hints (M2). Next: M3 verified analysis engine.  
 **Scope:** beginners, especially children, but approachable for adults.  
 **Constraints:** PHP/MySQL (LAMP), vanilla JS and CSS, libraries allowed, minimal dependencies, OOP where useful, DRY, tests first, short independently verifiable milestones.
 
@@ -240,7 +240,7 @@ Each milestone is intended as a small PR: tests and documentation, implementatio
 
 ### M2 — Data-driven lessons and three pedagogy policies (delivered)
 
-**Build:** JSON lesson schema and validator, lessons menu, mission objectives, authored feedback, retry and three hint levels, demonstration pause/rewind, sandbox return, one small chapter (~5 lessons). Support alternatives when lesson objectives allow them. **Tests:** fixture JSON and acceptance path/wrong-move/hint paths, mode changes during scripted tutor move. **Exit:** beginner can complete a chapter offline; no AI key needed.
+**Build:** JSON lesson schema and validator, lessons menu, mission objectives, authored feedback, retry and three hint levels, demonstration pause/rewind, sandbox return, one small chapter (~5 lessons). Support alternatives when lesson objectives allow them. **Tests:** fixture JSON and acceptance path/wrong-move/hint paths, mode changes during scripted tutor move. **Exit:** beginner can complete a chapter with no AI key; lesson JSON needs only the local web server, no network APIs.
 
 **Delivered as:**
 - `M2.0` — content contract: `public/content/lessons/` (catalog + 5 authored lessons), `LessonValidator` (chess-verified content: legal FEN/turn, legal prescribed moves and hint arrows, resolvable links, known objective kinds only), catalog-gated caching `LessonRepository`, pure `ObjectiveEvaluator` (legal≠on-objective; `legal_other`, never a blunder claim), `LessonRunner` (attempts, ≤3 graduated hints, commit-then-complete, restart/cancel/next), `scripts/validate-lessons.mjs` on CI (`npm run validate:lessons`).

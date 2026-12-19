@@ -1,6 +1,6 @@
 # Little Grandmaster — AI Chess Tutor starter
 
-**Milestones 0–2 of a larger chess-learning application.** Framework-free frontend (vanilla ES modules), PHP API, `cm-chessboard`, and `chess.js` for chess legality. The playable board (M0/M1) plus a data-driven beginner chapter of five offline micro-lessons (M2) are implemented; this remains a local teaching prototype, not a production-ready children's service.
+**Milestones 0–2 of a larger chess-learning application.** Framework-free frontend (vanilla ES modules), PHP API, `cm-chessboard`, and `chess.js` for chess legality. The playable board (M0/M1) plus a data-driven beginner chapter of five AI-free micro-lessons served as static JSON (M2) are implemented; this remains a local teaching prototype, not a production-ready children's service.
 
 ## Quick start (Windows 11 / WSL Ubuntu / LAMP)
 
@@ -103,7 +103,7 @@ No key means the board and lessons work normally; the **Ask the tutor** button r
 10. Endings are spoken in plain language: checkmate, stalemate, threefold repetition, fifty-move rule, insufficient material.
 11. Browser console `chessTutor.move('e4')` works in practice mode only; it is refused during guided lessons and finished games.
 12. With no OpenRouter config, 'Ask the tutor' returns a setup message without error or leaked credentials; with `APP_ENV=production` the endpoint answers `403`.
-13. Lesson mode: all five lessons load and complete fully offline (tutor API reachable is *not* required); lesson 1 accepts both `e4` and `d4`, the knight lesson both knights, the castling lesson both castles, and the promotion lesson any piece choice.
+13. Lesson mode: all five lessons load and complete without any AI connection (the tutor API is deliberately cut off in the tests); lesson 1 accepts both `e4` and `d4`, the knight lesson both knights, the castling lesson both castles, and the promotion lesson any piece choice.
 14. A legal-but-off-objective lesson move is answered with neutral, authored copy — never a blunder claim — and does not change the position or complete the lesson; illegal moves get a rules message without any state mutation.
 15. Hint levels: three clicks reveal text → highlighted squares → answer arrows; hints disappear on restart, mode switch or lesson change and cannot annotate a different lesson.
 16. While reviewing, the status line and FEN show the *viewed* frame; `chessTutor.getState()` still reports the untouched live game.
@@ -136,7 +136,7 @@ config/config.php                 # real environment file (gitignored, created p
 config/.env.example               # legacy API configuration template; real .env ignored
 public/.htaccess                  # disables directory listings
 public/index.php                  # HTML shell
-public/content/lessons/*.json     # M2 lesson catalog + five authored beginner lessons (static, offline)
+public/content/lessons/*.json     # M2 lesson catalog + five authored beginner lessons (static, needs no AI connection)
 public/vendor/                    # committed browser libraries (served locally, deployable as-is)
 public/css/app.css                 # all styling
 public/js/GameSession.js           # single source of truth: chess.js state, FEN/PGN, typed parsing

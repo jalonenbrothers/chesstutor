@@ -1,6 +1,5 @@
 import { test, expect } from '@playwright/test';
 import { clickMove, expectBoardSync, state, switchMode, typeMove } from './harness.mjs';
-
 test('guided lesson: wrong move is refused without corrupting the step', async ({ page }) => {
   await page.goto('/');
   await switchMode(page, 'guided');
@@ -92,5 +91,87 @@ test('demonstration mode steps through the scripted opening', async ({ page }) =
   const live = await state(page);
   expect(live.history.map(m => m.san)).toEqual(['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5', 'O-O']);
   expect(page.locator('#demo-next')).toBeDisabled();
+  await expectBoardSync(page);
+});
+
+test('demonstration can step backwards and restart without corrupting the board', async ({ page }) => {
+  await page.goto('/');
+  await switchMode(page, 'demo');
+  const SCRIPT = ['e4', 'e5', 'Nf3', 'Nc6', 'Bc4', 'Bc5', 'O-O'];
+
+  // rewind controls start out hidden/disabled with nothing to rewind
+  await expect(page.locator('#demo-back')).toBeVisible();
+  await expect(page.locator('#demo-back')).toBeDisabled();
+  await expect(page.locator('#demo-restart')).toBeDisabled();
+
+  for (let i = 0; i < 5; i += 1) await page.click('#demo-next');
+  expect((await state(page)).history).toHaveLength(5);
+
+  // back twice: exactly two plies come off, view stays in sync
+  await page.click('#demo-back');
+  await page.click('#demo-back');
+  const afterBack = await state(page);
+  expect(afterBack.history.map(m => m.san)).toEqual(SCRIPT.slice(0, 3));
+  await expect(page.locator('#coach-message')).toContainText('Back at step 3: Nf3');
+  await expectBoardSync(page);
+
+  // replaying forward re-commits the same scripted moves, no duplicates
+  await page.click('#demo-next');
+  await page.click('#demo-next');
+  const afterReplay = await state(page);
+  expect(afterReplay.history.map(m => m.san)).toEqual(SCRIPT.slice(0, 5));
+  await expectBoardSync(page);
+
+  // restart demo returns to the empty board and the first step
+  await page.click('#demo-restart');
+  const fresh = await state(page);
+  expect(fresh.history).toHaveLength(0);
+  expect(fresh.fen).toBe('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+  await expect(page.locator('#demo-back')).toBeDisabled();
+  await expectBoardSync(page);
+});
+
+test('stepping a demonstration never leaks into a lesson or the live game', async ({ page }) => {
+  await page.goto('/');
+  await switchMode(page, 'demo');
+  for (let i = 0; i < 3; i += 1) await page.click('#demo-next');
+  expect((await state(page)).history).toHaveLength(3);
+  // switching modes mid-way restarts cleanly; nothing from the demo persists
+  await switchMode(page, 'practice');
+  expect((await state(page)).history).toHaveLength(0);
+  await typeMove(page, 'd4');
+  await switchMode(page, 'demo');
+  expect((await state(page)).history).toHaveLength(0);
+  await expectBoardSync(page);
+});
+
+test('New board in lesson mode does not resurrect a stale lesson selection', async ({ page }) => {
+  await page.goto('/');
+  await switchMode(page, 'lesson');
+  await page.waitForSelector('.lesson-select');
+  await page.locator('.lesson-select', { hasText: 'Take the centre' }).click();
+  await expect(page.locator('#lesson-title')).toHaveText('Take the centre');
+
+  // leave the chapter and come back with no active lesson
+  await switchMode(page, 'practice');
+  await switchMode(page, 'lesson');
+  await expect(page.locator('#lesson-instruction')).toContainText('Choose a lesson');
+
+  // New board must reset to the plain starting board, not restart the old lesson
+  await page.click('#new-game');
+  const live = await state(page);
+  expect(live.fen).toBe('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+  expect(live.history).toHaveLength(0);
+  await expect(page.locator('#lesson-title')).toHaveText('Learning chapter');
+  expect(await page.evaluate(() => window.chessTutor.activeLesson())).toBeNull();
+
+  // with a lesson genuinely active, New board still restarts that lesson
+  await page.locator('.lesson-select', { hasText: 'Take the centre' }).click();
+  await expect(page.locator('#lesson-title')).toHaveText('Take the centre');
+  await typeMove(page, 'e4');
+  await page.click('#new-game');
+  expect((await state(page)).initialFen).toBe('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+  expect((await state(page)).history).toHaveLength(0);
+  expect((await page.evaluate(() => window.chessTutor.activeLesson())).status).toBe('ready');
   await expectBoardSync(page);
 });

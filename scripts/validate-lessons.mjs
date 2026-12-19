@@ -39,7 +39,8 @@ for (const file of catalogLessonFiles) {
 
 for (const file of shipped) {
   const lesson = readJson(file);
-  const errors = validator.validateLesson(lesson, catalog);
+  // expectedId: a lesson file must carry exactly the id its file name promises.
+  const errors = validator.validateLesson(lesson, catalog, { expectedId: file.replace(/\.json$/, '') });
   for (const error of errors) { console.error(`${file}: ${error}`); failures += 1; }
 }
 

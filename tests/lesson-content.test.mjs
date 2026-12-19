@@ -140,3 +140,51 @@ test('the last lesson ends the chapter with a null next link', () => {
   assert.ok(validator.validateLesson(withNext, catalog)
     .some(e => e.includes('final chapter lesson') || e.includes('not in the catalog')));
 });
+
+test('malformed JSON shapes return errors instead of throwing', () => {
+  const lesson = loadLesson('develop-knight');
+  const withHint = (index, fields) => {
+    const clone = structuredClone(lesson);
+    Object.assign(clone.hints[index], fields); // direct replacement, no deep merge
+    return clone;
+  };
+  const brokenHints = [withHint(1, { squares: { a: 1 } }), withHint(1, { arrows: { a: 1 } }),
+    withHint(1, { squares: 'e2' }), withHint(1, { arrows: 'g1f3' })];
+  for (const broken of brokenHints) {
+    const errors = validator.validateLesson(broken, catalog);
+    assert.ok(errors.length > 0, JSON.stringify(broken.hints[1]));
+    assert.ok(errors.every(e => typeof e === 'string'), JSON.stringify(broken.hints[1]));
+    assert.ok(
+      errors.some(e => e.includes('must be an array')),
+      `expected an "must be an array" diagnostic for ${JSON.stringify(broken.hints[1])}, got ${JSON.stringify(errors)}`
+    );
+  }
+  // whole hint field replaced by a non-array scalar
+  const scalarHints = lessonVariant(lesson, { hints: 'just a string' });
+  assert.ok(validator.validateLesson(scalarHints, catalog).some(e => e.includes('hint')));
+  // objective moves replaced by an object — rejected without sneaking through
+  const objective = structuredClone(lesson);
+  objective.objective = { kind: 'allowed_san', moves: { a: 1 } }; // direct replacement
+  assert.ok(validator.validateLesson(objective, catalog).some(e => e.includes('"moves"')));
+});
+
+test('catalog and lesson ids must match the strict id format', () => {
+  const badChapter = structuredClone(catalog);
+  badChapter.chapters[0].id = 'Chapter One!';
+  assert.ok(validator.validateCatalog(badChapter).some(e => e.includes('^[a-z0-9-]+$')));
+
+  const badLessonId = lessonVariant(loadLesson('develop-knight'), { id: 'Knights & Castles' });
+  assert.ok(validator.validateLesson(badLessonId, catalog).some(e => e.includes('"id" must match')));
+
+  const badCatalogEntry = structuredClone(catalog);
+  badCatalogEntry.chapters[0].lessons[1].id = 'id with spaces';
+  assert.ok(validator.validateCatalog(badCatalogEntry).some(e => e.includes('must match')));
+});
+
+test('a lesson file claiming another id is rejected', () => {
+  const lesson = loadLesson('develop-knight');
+  const errors = validator.validateLesson(lesson, catalog, { expectedId: 'centre-pawn' });
+  assert.ok(errors.some(e => e.includes('requested as "centre-pawn"')));
+  // and the honest pairing produces no such error
+  assert.ok(validator.validateLesson(lesson, catalog, { expectedId: 'develop-knight' }).length === 0);
+});

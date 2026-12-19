@@ -15,7 +15,7 @@
   },
   "hints": [
     { "text": "Remember: pawns move straight but capture diagonally, one square forward-left or forward-right." },
-    { "text": "Your pawn on e3 has a diagonal neighbour. The black pawn on d4 is right in front of it.", "squares": ["e3", "d4"] },
+    { "text": "The black pawn on d4 sits diagonally in front of your white pawn on e3. They are one square apart.", "squares": ["e3", "d4"] },
     { "text": "Capture the black pawn diagonally: play exd4.", "arrows": [ { "from": "e3", "to": "d4" } ] }
   ],
   "next_lesson": "castle-king"

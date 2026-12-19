@@ -10,7 +10,7 @@
   "objective": { "kind": "allowed_san", "moves": ["O-O", "O-O-O"] },
   "intro": "A king in the middle can get attacked too easily. Castling is a special two-piece move that whisks your king to safety. Castle either side.",
   "feedback": {
-    "success": "Beautiful! Castling hides your king behind loyal pawns and wakes your rook up.",
+    "success": "Great! Castling moves your king away from the centre and brings a rook closer to the action. In a normal game, friendly pawns can help shelter the castled king.",
     "legal_other": "That is a legal move, but keeping the king safe is today's mission. Castle with your king and rook."
   },
   "hints": [

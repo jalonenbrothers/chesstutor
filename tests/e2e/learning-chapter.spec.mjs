@@ -2,16 +2,16 @@ import { test, expect } from '@playwright/test';
 import { clickMove, dragMove, expectArrows, expectBoardSync, expectMarkers, markerSquares, state, switchMode, typeMove } from './harness.mjs';
 
 /**
- * M2 acceptance: five offline, data-driven beginner lessons — picker, objective
+ * M2 acceptance: five data-driven beginner lessons usable with no AI connection
+ * (the tutor API is hard-blocked in these tests) — picker, objective
  * evaluation (never chess-quality claims), graduated hints, restart/next flow
- * and stale-work isolation. The tutor API is deliberately cut off in these
- * tests: lessons must never depend on it.
+ * and stale-work isolation.
  */
 const LESSON_TITLES = ['Take the centre', 'Wake up a knight', 'Capture with a pawn', 'Protect your king', 'Promote your pawn'];
 
 async function enterLessonMode(page) {
   await page.goto('/');
-  await page.route('**/api/tutor.php', route => route.abort()); // fully offline
+  await page.route("**/api/tutor.php", route => route.abort()); // no AI connection allowed
   await switchMode(page, 'lesson');
   await expect(page.locator('#chapter-card')).toBeVisible();
   await expect(page.locator('.lesson-select').first()).toBeVisible();
@@ -32,7 +32,7 @@ async function expectNoQualityClaims(page, text) {
   expect(text, JSON.stringify(text)).not.toMatch(/blunder|bad move|worst|mistake|terrible/i);
 }
 
-test('all five lessons load and complete fully offline via the chapter flow', async ({ page }) => {
+test('all five lessons load and complete without any AI connection via the chapter flow', async ({ page }) => {
   await enterLessonMode(page);
   const scripts = [
     ['Take the centre', p => typeMove(p, 'e4')],

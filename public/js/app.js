@@ -353,6 +353,10 @@ function render() {
           : 'Explore freely. Try castling, checks and captures.';
   $('demo-next').hidden = mode !== 'demo';
   $('demo-next').disabled = demoIndex >= DEMONSTRATION.length;
+  $('demo-back').hidden = mode !== 'demo';
+  $('demo-back').disabled = demoIndex === 0;
+  $('demo-restart').hidden = mode !== 'demo';
+  $('demo-restart').disabled = demoIndex === 0;
   $('undo').disabled = mode !== 'practice' || cursor.isReviewing || state.history.length === 0;
   $('fen-display').textContent = reviewing ? timeline.fenAt(cursor.ply) : state.fen;
   $('review-position').textContent = cursor.isReviewing
@@ -557,7 +561,9 @@ async function startLesson(id) {
 
 /** Restart the active lesson from its validated starting position. */
 function restartLesson() {
-  if (mode !== 'lesson' || !runner.lesson) return;
+  // Only a genuinely active lesson (not a stale selection after a mode
+  // switch) may be restarted; otherwise New board falls back to startMode.
+  if (mode !== 'lesson' || !course.activeId || runner.lesson?.id !== course.activeId) return;
   applyingControllerTransition = true;
   try {
     generation += 1;
@@ -581,8 +587,11 @@ function restartLesson() {
 
 $('mode').addEventListener('change', e => startMode(e.target.value));
 $('new-game').addEventListener('click', () => {
-  if (mode === 'lesson' && runner.lesson) restartLesson();
-  else startMode(mode);
+  if (mode === 'lesson' && course.activeId && runner.lesson?.id === course.activeId) {
+    restartLesson();
+  } else {
+    startMode(mode);
+  }
 });
 $('lesson-restart').addEventListener('click', restartLesson);
 $('lesson-next').addEventListener('click', () => {
@@ -602,6 +611,24 @@ $('demo-next').addEventListener('click', () => {
   if (!step) return;
   const result = playMove(step.san, 'demo');
   if (result.ok) { demoIndex += 1; coachText = step.text; render(); }
+});
+// Rewind one demonstration step: undo is a plain GameSession operation, and
+// the subscription refreshes timeline, annotations and view in one sweep.
+$('demo-back').addEventListener('click', () => {
+  if (mode !== 'demo' || demoIndex === 0) return;
+  generation += 1; // supersede any delayed tutor work
+  dismissHintQuietly();
+  const undone = session.undo();
+  if (undone) {
+    demoIndex -= 1;
+    coachText = demoIndex > 0
+      ? `Back at step ${demoIndex}: ${DEMONSTRATION[demoIndex - 1].san}. Press “Show next move” to continue.`
+      : 'Back at the starting position. Press “Show next move” to begin again.';
+  }
+  render();
+});
+$('demo-restart').addEventListener('click', () => {
+  if (mode === 'demo') startMode('demo');
 });
 $('show-hint').addEventListener('click', showLessonHint);
 $('clear-hint').addEventListener('click', dismissHint);

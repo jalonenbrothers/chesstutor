@@ -9,6 +9,8 @@ const fail = (errors, message) => errors.push(message);
 const isString = value => typeof value === 'string' && value.trim().length > 0;
 
 const SQUARE_RE = /^[a-h][1-8]$/;
+/** IDs double as repository fetch keys and file names; keep them strict. */
+const ID_RE = /^[a-z0-9-]+$/;
 
 function isSquare(name) {
   return typeof name === 'string' && SQUARE_RE.test(name);
@@ -63,20 +65,33 @@ export class LessonValidator {
         const at = `${where}, lesson ${lessonIndex + 1}`;
         if (!entry || typeof entry !== 'object') { fail(errors, `${at} must be an object.`); return; }
         if (!isString(entry.id)) { fail(errors, `${at}: missing "id".`); return; }
+        if (!ID_RE.test(entry.id)) {
+          fail(errors, `${at}: lesson id "${entry.id}" must match ${ID_RE}.`);
+          return;
+        }
         if (seenLessonIds.has(entry.id)) fail(errors, `${at}: duplicate lesson id "${entry.id}".`);
         seenLessonIds.add(entry.id);
         if (!isString(entry.title)) fail(errors, `${at} ("${entry.id}"): missing "title".`);
       });
     });
-    const chaptersHaveIds = new Set(catalog.chapters.filter(c => c && isString(c.id)).map(c => c.id));
-    if (chaptersHaveIds.size !== catalog.chapters.filter(c => c && isString(c.id)).length) {
+    const chapterWithIds = catalog.chapters.filter(c => c && isString(c.id));
+    if (chapterWithIds.some(c => !ID_RE.test(c.id))) {
+      fail(errors, 'Catalog chapter ids must match ^[a-z0-9-]+$.');
+    }
+    const chaptersHaveIds = new Set(chapterWithIds.map(c => c.id));
+    if (chaptersHaveIds.size !== chapterWithIds.length) {
       fail(errors, 'Catalog chapter ids must be unique.');
     }
     return errors;
   }
 
-  /** Validate one lesson against its catalog. Returns a list of error strings. */
-  validateLesson(lesson, catalog) {
+  /**
+   * Validate one lesson against its catalog. Returns a list of error strings;
+   * malformed JSON shapes are reported as errors, never thrown.
+   * `expectedId` (when given) is the id the caller requested or the lesson's
+   * file name — a lesson shipping under a different id is an error.
+   */
+  validateLesson(lesson, catalog, { expectedId } = {}) {
     const errors = [];
     const catalogErrors = this.validateCatalog(catalog);
     if (catalogErrors.length) return catalogErrors;
@@ -86,6 +101,12 @@ export class LessonValidator {
     if (lesson.schema_version !== SCHEMA_VERSION) fail(errors, `${id}: schema_version must be ${SCHEMA_VERSION}.`);
     for (const field of ['id', 'title', 'summary', 'start_fen', 'intro']) {
       if (!isString(lesson[field])) fail(errors, `${id}: missing or empty "${field}".`);
+    }
+    if (lesson.id !== undefined && typeof lesson.id === 'string' && !ID_RE.test(lesson.id)) {
+      fail(errors, `${lesson.id}: "id" must match ${ID_RE}.`);
+    }
+    if (expectedId !== undefined && lesson.id !== expectedId) {
+      fail(errors, `Lesson content claims id "${String(lesson.id)}" but was requested as "${expectedId}".`);
     }
     if (errors.length) return errors; // cannot verify chess facts without id/fen
 
@@ -172,13 +193,19 @@ export class LessonValidator {
         const at = `${id}: hint ${hintIndex + 1}`;
         if (!hint || typeof hint !== 'object') { fail(errors, `${at} must be an object.`); return; }
         if (!isString(hint.text)) fail(errors, `${at}: missing "text".`);
-        for (const square of hint.squares ?? []) {
-          if (!isSquare(square)) fail(errors, `${at}: "${square}" is not a board square.`);
+        const squares = hint.squares ?? [];
+        const arrows = hint.arrows ?? [];
+        if (!Array.isArray(squares)) {
+          fail(errors, `${at}: "squares" must be an array.`);
+        } else for (const square of squares) {
+          if (!isSquare(square)) fail(errors, `${at}: "${String(square)}" is not a board square.`);
           else if (!occupied.has(square) && !legalTargets.has(square)) {
             fail(errors, `${at}: square "${square}" is neither occupied nor a target in the lesson's starting position.`);
           }
         }
-        for (const arrow of hint.arrows ?? []) {
+        if (!Array.isArray(arrows)) {
+          fail(errors, `${at}: "arrows" must be an array.`);
+        } else for (const arrow of arrows) {
           if (!arrow || typeof arrow !== 'object' || !isSquare(arrow.from) || !isSquare(arrow.to)) {
             fail(errors, `${at}: arrows need valid "from" and "to" squares.`);
             continue;

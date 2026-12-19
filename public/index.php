@@ -62,6 +62,10 @@
             <button id="show-hint" class="outline full" hidden>Show a hint ✧</button>
             <button id="clear-hint" class="outline full" hidden>Hide the hint</button>
           </div>
+          <div class="demo-buttons">
+            <button id="demo-back" class="outline" hidden title="Take back the last demonstration move">◀ Previous step</button>
+            <button id="demo-restart" class="outline" hidden title="Start the demonstration from the beginning">↻ Restart demo</button>
+          </div>
           <button id="demo-next" class="primary full" hidden>Show next move →</button>
         </section>
         <section class="card chapter-card" id="chapter-card" hidden>
@@ -71,7 +75,7 @@
             <button id="lesson-restart" class="outline full" hidden>↻ Restart lesson</button>
             <button id="lesson-next" class="primary full" hidden>Next lesson →</button>
           </div>
-          <p class="fine-print" id="chapter-note">Everything works offline. Progress is remembered only while this page stays open — a browser refresh starts the chapter fresh.</p>
+          <p class="fine-print" id="chapter-note">Lessons work without any AI connection. Progress is remembered only while this page stays open — a browser refresh starts the chapter fresh.</p>
         </section>
         <section class="card coach-card">
           <div class="coach-head"><span class="coach-avatar" aria-hidden="true">♘</span><div><span class="eyebrow">YOUR CHESS GUIDE</span><h3>Coach Pip</h3></div><span class="coach-status">● Here to help</span></div>
