@@ -54,7 +54,7 @@
         <section class="card lesson-card">
           <div class="section-header"><span class="eyebrow">CHOOSE YOUR JOURNEY</span><span class="small-star" aria-hidden="true">✳</span></div>
           <label class="field-label" for="mode">Learning mode</label>
-          <select id="mode"><option value="practice">♙ Free practice</option><option value="guided">✦ Guided first lesson</option><option value="demo">▷ Watch a demonstration</option></select>
+          <select id="mode"><option value="practice">♙ Free practice</option><option value="lesson">✧ Learning chapter</option><option value="guided">✦ Guided first lesson</option><option value="demo">▷ Watch a demonstration</option></select>
           <h3 id="lesson-title">Free practice</h3>
           <p id="mode-description">Move pieces for either side and experiment with the rules.</p>
           <div class="lesson-instruction" id="lesson-instruction">Explore freely. Try castling, checks and captures.</div>
@@ -63,6 +63,15 @@
             <button id="clear-hint" class="outline full" hidden>Hide the hint</button>
           </div>
           <button id="demo-next" class="primary full" hidden>Show next move →</button>
+        </section>
+        <section class="card chapter-card" id="chapter-card" hidden>
+          <div class="section-header"><span class="eyebrow">CHAPTER 1 · FIRST MOVES AND IDEAS</span><span class="small-star" aria-hidden="true">✳</span></div>
+          <ol class="chapter-list" id="chapter-lessons"></ol>
+          <div class="lesson-actions">
+            <button id="lesson-restart" class="outline full" hidden>↻ Restart lesson</button>
+            <button id="lesson-next" class="primary full" hidden>Next lesson →</button>
+          </div>
+          <p class="fine-print" id="chapter-note">Everything works offline. Progress is remembered only while this page stays open — a browser refresh starts the chapter fresh.</p>
         </section>
         <section class="card coach-card">
           <div class="coach-head"><span class="coach-avatar" aria-hidden="true">♘</span><div><span class="eyebrow">YOUR CHESS GUIDE</span><h3>Coach Pip</h3></div><span class="coach-status">● Here to help</span></div>

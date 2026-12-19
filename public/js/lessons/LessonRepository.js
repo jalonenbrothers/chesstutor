@@ -7,9 +7,12 @@ import { LessonValidator } from './LessonValidator.js';
  * repository can replace this loader later without changing the runners.
  */
 export class LessonRepository {
-  constructor({ baseUrl = '/content/lessons/', fetchImpl = globalThis.fetch, validator = new LessonValidator() } = {}) {
+  constructor({ baseUrl = '/content/lessons/', fetchImpl, validator = new LessonValidator() } = {}) {
     this.baseUrl = baseUrl;
-    this.fetchImpl = typeof fetchImpl === 'function' ? fetchImpl : null;
+    // Bind at construction: a detached global fetch is illegal in browsers.
+    this.fetchImpl = typeof fetchImpl === 'function'
+      ? fetchImpl
+      : typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null;
     this.validator = validator;
     this.#reset();
   }

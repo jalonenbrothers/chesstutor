@@ -3,10 +3,12 @@ import { HistoryCursor } from './HistoryCursor.js';
 import { ReplayTimeline } from './ReplayTimeline.js';
 import { BoardView } from './BoardView.js';
 import { OPENING_LESSON, DEMONSTRATION, LessonEngine } from './LessonEngine.js';
+import { LessonRepository } from './lessons/LessonRepository.js';
+import { LessonRunner, LESSON_STATUS } from './lessons/LessonRunner.js';
 
 const $ = id => document.getElementById(id);
 const session = new GameSession();
-const lesson = new LessonEngine();
+const lesson = new LessonEngine(); // legacy guided first-game mode
 const prefs = { showLegalTargets: true };
 let mode = 'practice';
 let demoIndex = 0;
@@ -22,6 +24,15 @@ let hintActive = false;
 /** While a controller transition (PGN import, lesson start) rewrites several
  * modules of state at once, the session subscription defers to it. */
 let applyingControllerTransition = false;
+
+/* --------------------- M2 structured teaching ------------------------- */
+
+/** Static, offline lesson content. Ids only — never arbitrary URLs. */
+const repository = new LessonRepository();
+/** Progress of the lesson currently being played (no DOM, no GameSession). */
+const runner = new LessonRunner();
+/** Chapter state: catalog + in-memory completion (persistence is M5). */
+const course = { catalog: null, chapter: null, order: [], completed: new Set(), activeId: null };
 
 /** View-only replay state stays completely separate from the live game. */
 const cursor = new HistoryCursor(0);
@@ -115,8 +126,16 @@ function exitReview() {
 /* --------------------------- interaction ------------------------------ */
 
 function canInteract() {
-  return !automatedReply && !cursor.isReviewing && !session.state().gameOver && mode !== 'demo' &&
-    (mode === 'practice' || (lesson.current()?.actor === 'student' && session.state().turn === 'w'));
+  if (automatedReply || cursor.isReviewing || session.state().gameOver || mode === 'demo') return false;
+  if (mode === 'practice') return true;
+  if (mode === 'guided') return lesson.current()?.actor === 'student' && session.state().turn === 'w';
+  if (mode === 'lesson') {
+    // Structured input is only live while a catalog lesson is genuinely active.
+    return !!runner.lesson && course.activeId === runner.lesson.id
+      && runner.status !== LESSON_STATUS.COMPLETED
+      && session.state().turn === runner.lesson.student_color;
+  }
+  return false;
 }
 
 function playMove(candidate, source = 'api') {
@@ -137,24 +156,50 @@ function onUserMove(candidate) {
     render();
     return { ok: false, error: 'Not a legal move.' };
   }
-  if (mode === 'guided' && !lesson.accepts(preview.san)) {
-    coachText = `Good thinking! For this lesson, we're practising ${lesson.current()?.san}. ${lesson.current()?.prompt}`;
-    render();
-    return { ok: false, error: 'Try the lesson move.' };
+  if (mode === 'guided') {
+    if (!lesson.accepts(preview.san)) {
+      coachText = `Good thinking! For this lesson, we're practising ${lesson.current()?.san}. ${lesson.current()?.prompt}`;
+      render();
+      return { ok: false, error: 'Try the lesson move.' };
+    }
+    const result = playMove(candidate, 'human');
+    if (result.ok) {
+      exitReviewOnNewMove();
+      dismissHint(); // a hint is consumed by the next move, not kept alive
+      coachText = lesson.current().explanation;
+      lesson.advance(preview.san, 'student');
+      render();
+      void playTutorReplies();
+    }
+    return result;
+  }
+  if (mode === 'lesson') {
+    // Lesson policy first: legal chess ≠ on-objective. Never let pedagogy
+    // judge chess quality — a legal-but-off-goal move simply is not committed.
+    const judged = runner.evaluate(preview);
+    if (judged.outcome !== 'success') {
+      coachText = judged.feedback;
+      render();
+      return { ok: false, error: 'Not today\'s objective — try again.' };
+    }
+    const result = playMove(candidate, 'human');
+    if (result.ok) {
+      exitReviewOnNewMove();
+      dismissHintQuietly();
+      if (runner.advanceOnCommittedMove(preview)) {
+        course.completed.add(runner.lesson.id);
+        coachText = judged.feedback;
+      }
+      render();
+    }
+    return result;
   }
   const result = playMove(candidate, 'human');
   if (result.ok) {
     exitReviewOnNewMove();
     dismissHint(); // a hint is consumed by the next move, not kept alive
-    if (mode === 'guided') {
-      coachText = lesson.current().explanation;
-      lesson.advance(preview.san, 'student');
-      render();
-      void playTutorReplies();
-    } else {
-      coachText = `You played ${result.move.san}. Before your next move, look for checks, captures and threats.`;
-      render();
-    }
+    coachText = `You played ${result.move.san}. Before your next move, look for checks, captures and threats.`;
+    render();
   }
   return result;
 }
@@ -169,9 +214,10 @@ async function onPromotion(from, to) {
   const fenBefore = session.state().fen;
   if (!canInteract()) return;
   const promotion = await requestPromotion();
-  // The board, mode or game may have changed while the dialog was open.
+  // The board, mode or game may have changed while the dialog was open — a
+  // newer context already owns the coach message, so a stale choice only
+  // aborts and never mutates anything.
   if (generation !== token || session.state().fen !== fenBefore || !canInteract()) {
-    if (promotion) coachText = 'The position changed before you chose — no move was made.';
     render();
     return;
   }
@@ -216,7 +262,19 @@ async function playTutorReplies() {
 }
 
 function showLessonHint() {
-  if (mode !== 'guided' || cursor.isReviewing || automatedReply) return;
+  if (cursor.isReviewing || automatedReply) return;
+  if (mode === 'lesson') {
+    // Graduated hints: each request reveals one more authored level (max 3).
+    if (!runner.lesson || course.activeId !== runner.lesson.id) return;
+    const hint = runner.nextHint();
+    if (!hint) return;
+    board.showHint({ squares: hint.squares, arrows: hint.arrows });
+    coachText = `Hint ${hint.level} of ${hint.total}: ${hint.text}`;
+    hintActive = true;
+    render();
+    return;
+  }
+  if (mode !== 'guided') return;
   const step = lesson.current();
   if (step?.actor !== 'student') return;
   const resolved = session.findSan(step.san);
@@ -270,13 +328,29 @@ function render() {
   // live game; chessTutor.getState() keeps returning the untouched live state.
   $('status').textContent = reviewing ? describeViewedFrame(cursor.ply) : describeStatus(state);
   $('coach-message').textContent = coachText;
-  $('lesson-title').textContent = mode === 'guided' ? OPENING_LESSON.title : mode === 'demo' ? 'Opening demonstration' : 'Free practice';
-  $('mode-description').textContent = mode === 'guided' ? OPENING_LESSON.summary : mode === 'demo'
-    ? 'See each move and why it might be useful.' : 'Move pieces for either side and experiment with the rules.';
+  const activeLesson = mode === 'lesson' && course.activeId === runner.lesson?.id ? runner.lesson : null;
+  const lessonDone = !!activeLesson && runner.status === LESSON_STATUS.COMPLETED;
+  $('lesson-title').textContent = activeLesson
+    ? activeLesson.title
+    : mode === 'guided' ? OPENING_LESSON.title
+      : mode === 'demo' ? 'Opening demonstration'
+        : mode === 'lesson' ? 'Learning chapter' : 'Free practice';
+  $('mode-description').textContent = activeLesson
+    ? activeLesson.summary
+    : mode === 'guided' ? OPENING_LESSON.summary
+      : mode === 'demo' ? 'See each move and why it might be useful.'
+        : mode === 'lesson' ? 'Pick a short lesson from the chapter list and give it a try.'
+          : 'Move pieces for either side and experiment with the rules.';
   const next = lesson.current();
-  $('lesson-instruction').textContent = mode === 'guided'
-    ? (automatedReply ? 'The tutor is making a move…' : next?.prompt ?? (lesson.finished() ? 'Lesson complete! Great work.' : 'Watch the tutor move.'))
-    : mode === 'demo' ? `${demoIndex} of ${DEMONSTRATION.length} moves demonstrated` : 'Explore freely. Try castling, checks and captures.';
+  $('lesson-instruction').textContent = activeLesson
+    ? (lessonDone
+      ? 'Lesson complete! Continue with the next lesson, restart to try again, or play freely.'
+      : `Your mission: ${activeLesson.intro}`)
+    : mode === 'guided'
+      ? (automatedReply ? 'The tutor is making a move…' : next?.prompt ?? (lesson.finished() ? 'Lesson complete! Great work.' : 'Watch the tutor move.'))
+      : mode === 'demo' ? `${demoIndex} of ${DEMONSTRATION.length} moves demonstrated`
+        : mode === 'lesson' ? 'Choose a lesson from the chapter list below.'
+          : 'Explore freely. Try castling, checks and captures.';
   $('demo-next').hidden = mode !== 'demo';
   $('demo-next').disabled = demoIndex >= DEMONSTRATION.length;
   $('undo').disabled = mode !== 'practice' || cursor.isReviewing || state.history.length === 0;
@@ -292,6 +366,7 @@ function render() {
   $('show-legal-toggle').checked = prefs.showLegalTargets;
   renderMoves(state);
   updateHintButtons();
+  renderChapter();
 }
 
 /** Initial move number and side from the FEN fields (5th/sixth: turn, fullmove). */
@@ -345,15 +420,65 @@ function renderMoves(state) {
 function updateHintButtons() {
   const hintButton = $('show-hint');
   const guidedWaiting = mode === 'guided' && !automatedReply && lesson.current()?.actor === 'student';
-  hintButton.hidden = !guidedWaiting || cursor.isReviewing;
+  const lessonHintable = mode === 'lesson' && !!runner.lesson
+    && course.activeId === runner.lesson.id
+    && runner.status !== LESSON_STATUS.COMPLETED && runner.hasHintsLeft;
+  hintButton.hidden = (!guidedWaiting && !lessonHintable) || cursor.isReviewing;
   const clearButton = $('clear-hint');
   clearButton.hidden = !hintActive;
+  // M2 lesson actions
+  const restartButton = $('lesson-restart');
+  const lessonActive = mode === 'lesson' && !!runner.lesson && course.activeId === runner.lesson.id;
+  restartButton.hidden = !lessonActive;
+  const nextButton = $('lesson-next');
+  const hasNext = mode === 'lesson' && course.activeId === runner.lesson?.id
+    && runner.status === LESSON_STATUS.COMPLETED && !!runner.next();
+  nextButton.hidden = !hasNext;
+  nextButton.textContent = hasNext && runner.next() === (course.order?.[0] ?? null)
+    ? 'Back to lesson 1 →' : 'Next lesson →';
+}
+
+/** Chapter list with in-memory completed flags (persist progress is M5). */
+function renderChapter() {
+  $('chapter-card').hidden = mode !== 'lesson';
+  const list = $('chapter-lessons');
+  if (course.error) {
+    list.textContent = 'Lessons could not be loaded. Check that the content files are reachable and reload the page.';
+    return;
+  }
+  if (!course.catalog) {
+    list.textContent = 'Loading lessons…';
+    return;
+  }
+  const chapter = course.catalog.chapters[0];
+  list.replaceChildren();
+  chapter.lessons.forEach((entry, index) => {
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    const done = course.completed.has(entry.id);
+    button.className = 'lesson-select'
+      + (course.activeId === entry.id ? ' active' : '')
+      + (done ? ' completed' : '');
+    const badge = document.createElement('span');
+    badge.className = done ? 'done' : 'open';
+    badge.textContent = done ? '✓' : `${index + 1}`;
+    badge.setAttribute('aria-hidden', 'true');
+    const label = document.createElement('span');
+    label.textContent = entry.title;
+    button.append(badge, label);
+    button.setAttribute('aria-label',
+      `Lesson ${index + 1}: ${entry.title}${done ? ' (completed)' : ''}`);
+    button.addEventListener('click', () => { void startLesson(entry.id); });
+    li.append(button);
+    list.append(li);
+  });
 }
 
 /* --------------------------- mode changes ----------------------------- */
 
 function startMode(next) {
-  generation += 1;
+  generation += 1; // supersede all delayed tutor/AI work at once
   automatedReply = false;
   mode = next;
   $('mode').value = next;
@@ -365,8 +490,10 @@ function startMode(next) {
   timeline = null;
   cursor.sync(0);
   board.clearLegalTargets();
+  cancelLessonState(); // no active structured lesson in a fresh mode
   coachText = next === 'guided' ? 'Welcome! We will learn one idea at a time. You can make the move yourself.'
     : next === 'demo' ? 'Press “Show next move” to see a short opening explained.'
+    : next === 'lesson' ? 'Pick a lesson from the chapter list. Every lesson works offline and takes about a minute.'
     : 'Make moves for White and Black. Every move is checked against the rules.';
   refreshBoard(false);
   refreshAnnotations();
@@ -379,8 +506,89 @@ function cancelPromotionDialog() {
   if (dialog.open) dialog.close('cancel');
 }
 
+function cancelLessonState() {
+  course.activeId = null;
+  runner.cancelPending();
+}
+
+/**
+ * Start a validated catalog lesson: board position, runner state and UI all
+ * move in one consolidated transition. A lesson id that is not in the
+ * catalog can never be fetched (Repository guarantees), and a late load (or
+ * an error) after the user moved on is discarded via the revision token.
+ */
+async function startLesson(id) {
+  const token = ++generation;
+  let lessonData;
+  try {
+    lessonData = await repository.loadLesson(id);
+  } catch (error) {
+    if (generation !== token) return; // the user moved on while loading
+    coachText = 'That lesson could not be loaded. Please pick a lesson from the chapter list.';
+    render();
+    return;
+  }
+  if (generation !== token) return;
+  applyingControllerTransition = true;
+  try {
+    automatedReply = false;
+    cancelPromotionDialog();
+    dismissHintQuietly();
+    mode = 'lesson';
+    $('mode').value = 'lesson';
+    demoIndex = 0;
+    lesson.reset();
+    board.clearLegalTargets();
+    cursor.last();
+    runner.cancelPending();
+    runner.start(lessonData, { catalogOrder: course.order });
+    course.activeId = id;
+    session.loadFen(lessonData.start_fen);
+    coachText = lessonData.intro;
+    rebuildTimeline();
+    refreshAnnotations();
+    refreshBoard(false);
+    refreshInputs();
+    render();
+  } finally {
+    applyingControllerTransition = false;
+  }
+}
+
+/** Restart the active lesson from its validated starting position. */
+function restartLesson() {
+  if (mode !== 'lesson' || !runner.lesson) return;
+  applyingControllerTransition = true;
+  try {
+    generation += 1;
+    automatedReply = false;
+    cancelPromotionDialog();
+    dismissHintQuietly();
+    board.clearLegalTargets();
+    cursor.last();
+    runner.restart();
+    session.loadFen(runner.lesson.start_fen);
+    coachText = `Let's try that again from the start. ${runner.lesson.intro}`;
+    rebuildTimeline();
+    refreshAnnotations();
+    refreshBoard(false);
+    refreshInputs();
+    render();
+  } finally {
+    applyingControllerTransition = false;
+  }
+}
+
 $('mode').addEventListener('change', e => startMode(e.target.value));
-$('new-game').addEventListener('click', () => startMode(mode));
+$('new-game').addEventListener('click', () => {
+  if (mode === 'lesson' && runner.lesson) restartLesson();
+  else startMode(mode);
+});
+$('lesson-restart').addEventListener('click', restartLesson);
+$('lesson-next').addEventListener('click', () => {
+  const nextId = mode === 'lesson' && runner.status === LESSON_STATUS.COMPLETED ? runner.next() : null;
+  if (nextId) void startLesson(nextId);
+});
 $('flip').addEventListener('click', () => board.flip());
 $('undo').addEventListener('click', () => {
   if (mode !== 'practice' || cursor.isReviewing) return;
@@ -437,6 +645,7 @@ function importPgn(pgn) {
     demoIndex = 0;
     lesson.reset();
     board.clearLegalTargets();
+    cancelLessonState();
     cursor.last(); // a fresh game has nothing to review yet
     coachText = 'PGN imported. Browse the moves, or continue playing from here.';
     rebuildTimeline();
@@ -571,7 +780,27 @@ window.chessTutor = Object.freeze({
   },
   loadPgn: (pgn) => importPgn(pgn),
   legalMoves: (square) => session.legalMoves(square).map(m => m.san),
-  setMode: (value) => { if (!['practice', 'guided', 'demo'].includes(value)) return false; $('mode').value = value; startMode(value); return true; }
+  /** Start a structured lesson by catalog id; resolves when the lesson is ready. */
+  startLesson: async (id) => { await startLesson(id); return { id, active: course.activeId === id }; },
+  /** Snapshot of the active structured lesson, or null in the other modes. */
+  activeLesson: () => mode === 'lesson' && course.activeId === runner.lesson?.id
+    ? { id: runner.lesson.id, status: runner.status, attempts: runner.attempts, hintsShown: runner.hintsShown }
+    : null,
+  /** In-memory chapter completion (page-refresh resets it by design until M5). */
+  completedLessons: () => [...course.completed],
+  setMode: (value) => { if (!['practice', 'guided', 'demo', 'lesson'].includes(value)) return false; $('mode').value = value; startMode(value); return true; }
 });
 
 render();
+
+/* Load the offline lesson catalog once at boot; the chapter list waits for it. */
+repository.loadCatalog().then(catalog => {
+  course.catalog = catalog;
+  const chapter = catalog.chapters[0];
+  course.order = chapter.lessons.map(entry => entry.id);
+  render();
+}).catch(() => {
+  course.error = true;
+  course.order = [];
+  render();
+});
