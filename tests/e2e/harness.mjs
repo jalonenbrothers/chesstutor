@@ -23,12 +23,18 @@ export async function clickMove(page, from, to) {
 
 /** Drag-to-move via raw pointer coordinates. */
 export async function dragMove(page, from, to) {
-  const center = async name => {
-    const box = await page.locator(square(name)).boundingBox();
+  const fromSquare = page.locator(square(from));
+  const toSquare = page.locator(square(to));
+  // Small viewports (mobile emulation) may show the board only partly:
+  // both squares must be in the viewport before reading their coordinates.
+  await fromSquare.scrollIntoViewIfNeeded();
+  await toSquare.scrollIntoViewIfNeeded();
+  const center = async loc => {
+    const box = await loc.boundingBox();
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   };
-  const fromPoint = await center(from);
-  const toPoint = await center(to);
+  const fromPoint = await center(fromSquare);
+  const toPoint = await center(toSquare);
   await page.mouse.move(fromPoint.x, fromPoint.y);
   await page.mouse.down();
   await page.mouse.move((fromPoint.x + toPoint.x) / 2, (fromPoint.y + toPoint.y) / 2, { steps: 3 });

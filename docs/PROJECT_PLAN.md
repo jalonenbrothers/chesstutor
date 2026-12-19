@@ -1,6 +1,6 @@
 # AI Chess Tutor — Product and Implementation Plan
 
-**Status:** Stage 0 prototype delivered; remaining work is an incremental roadmap.  
+**Status:** M0–M2 delivered — playable board (M0), robust board UX with replay, import/export and hardening (M1, plus an M1.5 stabilisation pass), and a data-driven offline beginner chapter of five lessons with graduated hints (M2). Next: M3 verified analysis engine.  
 **Scope:** beginners, especially children, but approachable for adults.  
 **Constraints:** PHP/MySQL (LAMP), vanilla JS and CSS, libraries allowed, minimal dependencies, OOP where useful, DRY, tests first, short independently verifiable milestones.
 
@@ -33,7 +33,7 @@ A chess learning playground rather than a high-pressure opponent. Let learners e
 | Position explorer | Any side, unrestricted variations | Compares candidate moves and plans | No formal scoring |
 | Quick challenge | Mini-board or constrained exercise | Short targeted feedback | 1–3 correct actions |
 
-**Do not implement all these at once.** Stage 0 contains the first three; the rest come from the same GameSession and LessonEngine contracts.
+**Not all at once.** M0–M2 contain practice, the legacy guided script, the demonstration and the data-driven lesson chapter; the rest come from the same GameSession and LessonRunner contracts.
 
 ### Teacher move policies (important)
 
@@ -228,19 +228,29 @@ Stage 0 implements `config/.env` and a PHP-only `OpenRouterClient`. Later a prot
 
 Each milestone is intended as a small PR: tests and documentation, implementation, local smoke run, screenshots/bug notes, then review and proceed. Run `npm test` and `phpunit` once introduced before opening the browser. TDD: first test observable behaviour including failure cases; avoid tests that merely echo implementation details.
 
-### M0 — Playable board skeleton (delivered in starter)
+### M0 — Playable board skeleton (delivered)
 
 **Build:** PHP page, styled 2D board, legal chess.js move gateway, touch/mouse, free practice, basic guided opening, demo, undo, reset, flip, FEN/PGN, console API, API config stub. **Automated tests:** chess move rules, checkmate, en passant, promotion, lesson transitions. **Manual test:** desktop + mobile input; castling; state synchronisation; promotion dialog. **Exit gate:** all ten README smoke checks pass. Any version/import/input issue is an M0 bug, not a reason to start AI work.
 
-### M1 — Robust chessboard UX
+### M1 — Robust chessboard UX (delivered; stabilised by M1.5)
 
 **Build:** last move and check highlighting, legal targets, multi-colour teaching arrows, keyboard/text move entry, king accessibility labels, move replay/history navigation, PGN import/export, proper completed game end states, dismissible hints. Verify all renderer events after reset/undo/promotion. **Tests:** mouse/touch/keyboard Playwright smoke tests, FEN/PGN round-trips, castling/en-passant/promotion visual sync. **Exit:** zero state divergence in a 30-move fixture game on desktop and phone.
 
-### M2 — Data-driven lessons and three pedagogy policies
+**M1.5 corrective pass (delivered):** one consolidated controller for all PGN imports (button + console API; failures change nothing), a monotonic position revision invalidating every stale tutor reply (success, failure, undo-to-same-FEN), reviewed-frame status/FEN labels, move numbering that respects custom-start FENs (`1… d5 2. d4`), loopback-only Docker port binding and documentation cleanup.
+
+### M2 — Data-driven lessons and three pedagogy policies (delivered)
 
 **Build:** JSON lesson schema and validator, lessons menu, mission objectives, authored feedback, retry and three hint levels, demonstration pause/rewind, sandbox return, one small chapter (~5 lessons). Support alternatives when lesson objectives allow them. **Tests:** fixture JSON and acceptance path/wrong-move/hint paths, mode changes during scripted tutor move. **Exit:** beginner can complete a chapter offline; no AI key needed.
 
-### M3 — Verified analysis engine
+**Delivered as:**
+- `M2.0` — content contract: `public/content/lessons/` (catalog + 5 authored lessons), `LessonValidator` (chess-verified content: legal FEN/turn, legal prescribed moves and hint arrows, resolvable links, known objective kinds only), catalog-gated caching `LessonRepository`, pure `ObjectiveEvaluator` (legal≠on-objective; `legal_other`, never a blunder claim), `LessonRunner` (attempts, ≤3 graduated hints, commit-then-complete, restart/cancel/next), `scripts/validate-lessons.mjs` on CI (`npm run validate:lessons`).
+- `M2.1–M2.2` — lesson picker, chapter card, all five lessons playable via mouse/touch/keyboard incl. promotion choice; neutral authored feedback for legal-but-off-objective tries; graduated hint annotations (text → squares → arrows).
+- `M2.3` — chapter flow with in-memory completion (refresh resets by design until M5), lesson → next → restart → free practice → re-enter transitions, stale promotion/AI/scripted isolation via the M1.5 revision guard.
+- `M2.4` — quality gate: unit suite 54 green; Playwright ~230 runs green (desktop + Pixel 7 emulation) incl. `learning-chapter.spec.mjs`; README/test documentation updated.
+
+**Known M2 limitations:** chapter progress is in-memory only (by scope decision, M5); the guided M0 script remains legacy until its content migration; lesson copy is English-only; promotion lesson teaches the choice but not underpromotion tactics.
+
+### M3 — Verified analysis engine (next)
 
 **Build:** Stockfish via a browser Web Worker initially (off main thread); bounded CPU/memory/time; move grading threshold tuned for novices, check/capture/threat detectors, simple mate-in-one and hanging-piece examples, deterministic alternatives. Consider PHP-hosted engine later only if persistence and load justify it. **Tests:** known FEN test suite with tactical assertions; low-depth ambiguity tests; browser CPU/fallback tests. **Exit:** no explanations claim a tactic unverified by position facts. Review Stockfish GPLv3 redistribution/source obligations before shipping binaries.
 
@@ -286,8 +296,8 @@ Each deliverable should include: changed-file list, test output, browser smoke s
 
 ## 11. Immediate decisions / backlog priorities
 
-**Do now:** install and exercise Stage 0; fix any touch/promotion/lesson event issues; confirm board package works in your exact WSL/Apache environment; lock dependency versions with committed `package-lock.json`.
+**Done:** M0 board skeleton, M1 board UX, M1.5 stabilisation and M2 lesson chapter, all under CI with green automated suites.
 
-**Then:** M1 board finishing work, followed by M2 lesson schema/content. These two milestones should precede Stockfish and OpenRouter orchestration: they define what the learner actually needs to learn and how the app measures it.
+**Next:** M3 — Stockfish-in-worker verified position facts, then M4 AI explanation orchestration. These two should precede any AI grading of student moves: the lesson system from M2 defines what is learned; M3/M4 make tactical statements trustworthy.
 
 **Not yet:** multiplayer, rating/Elo matchmaking, leaderboards, complex opening book, cloud analysis clusters, model fine-tuning, automated lesson content publication, real-time speech, highly detailed 3D environments. These offer little value until the core teaching loop is demonstrated.

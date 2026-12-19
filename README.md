@@ -1,6 +1,6 @@
 # Little Grandmaster — AI Chess Tutor starter
 
-**Stage 0 of a larger chess-learning application.** Framework-free frontend (vanilla ES modules), PHP API, `cm-chessboard`, and `chess.js` for chess legality. This is a deliberately small local proof of concept, not a production-ready children's service.
+**Milestones 0–2 of a larger chess-learning application.** Framework-free frontend (vanilla ES modules), PHP API, `cm-chessboard`, and `chess.js` for chess legality. The playable board (M0/M1) plus a data-driven beginner chapter of five offline micro-lessons (M2) are implemented; this remains a local teaching prototype, not a production-ready children's service.
 
 ## Quick start (Windows 11 / WSL Ubuntu / LAMP)
 
@@ -40,10 +40,11 @@ The whole repository — including `public/`, `src/`, `config/` — is designed 
 
 The root `.htaccess` sends every request to `public/`, refuses all dotfiles (`.git`, `.env`, ...) and blocks `config/`, `src/`, `docs/`, `tests/`, `scripts/` and `node_modules/`. `public/.htaccess` disables directory listings. Browser libraries in `public/vendor/` are committed to git on purpose: shared hosting has no `npm`, and `public/vendor/` is intentionally not gitignored.
 
-### Try the three modes
+### Try the four modes
 
 - **Free practice:** play either colour, undo, flip the board, reset, type moves (`Nf3`, `e2e4`, `a7a8q`), import/export PGN, copy FEN, browse earlier positions with the review controls without changing the live game.
-- **Guided first lesson:** play the white moves as requested; the scripted tutor responds for Black. Wrong lesson choices are gently rejected even if otherwise legal. A **Show a hint** button draws the practised move as an arrow; hints are suggestions only and disappear on the next move.
+- **Learning chapter (M2):** pick one of five short beginner lessons — take the centre, develop a knight, capture with a pawn, castle, promote. Each lesson loads a small position, checks your try against the lesson objective with **authored, deterministic feedback**, and offers up to three progressively more explicit hints (text → squares → move arrows). Legal-but-off-topic moves are explained neutrally and never committed; nothing claims engine-verified judgement. Complete a lesson and press *Next lesson*; completed checks live in page memory only (a refresh restarts the chapter) until milestone M5 adds local persistence.
+- **Guided first lesson (legacy M0 script):** play the white moves as requested; the scripted tutor responds for Black. Wrong lesson choices are gently rejected even if otherwise legal. A **Show a hint** button draws the practised move as an arrow; hints are suggestions only and disappear on the next move.
 - **Watch a demonstration:** step through an opening without making moves yourself.
 
 On a phone, try tapping a piece and destination square; on desktop try dragging, or the keyboard: Tab to the board, move with the arrow keys and confirm with Enter. Pawn promotion asks for queen, rook, bishop or knight. Legal target squares appear when you select a piece (switchable via the checkbox under the board); the last move is framed and a checked king is flagged. Ending states — checkmate, stalemate, threefold repetition, the fifty-move rule and insufficient material — are announced in plain language on the board.
@@ -62,10 +63,14 @@ chessTutor.undo();
 chessTutor.loadFen('4k3/P7/8/8/8/8/8/4K3 w - - 0 1');
 chessTutor.move({ from: 'a7', to: 'a8', promotion: 'q' });
 chessTutor.loadPgn('[SetUp "1"]\n[FEN "..."]\n\n1. ... *'); // atomic: bad PGN changes nothing
+chessTutor.setMode('lesson');
+chessTutor.startLesson('centre-pawn').then(...); // validated catalog id only
+chessTutor.activeLesson();               // { id, status, attempts, hintsShown } or null
+chessTutor.completedLessons();           // in-memory chapter completion
 chessTutor.reset();
 ```
 
-Moves passed through `chessTutor.move(...)` are always checked for chess legality. The console API is practice-mode only: it is deliberately locked out of guided lessons, demos and finished games. While replaying an earlier position, pointer and typed input are blocked; a programmatic move exits the review and returns to the live position.
+Moves passed through `chessTutor.move(...)` are always checked for chess legality. The console API is practice-mode only: it is deliberately locked out of guided lessons, demos, structured lessons and finished games. While replaying an earlier position, pointer and typed input are blocked; a programmatic move exits the review and returns to the live position.
 
 ### Configuration files
 
@@ -98,51 +103,59 @@ No key means the board and lessons work normally; the **Ask the tutor** button r
 10. Endings are spoken in plain language: checkmate, stalemate, threefold repetition, fifty-move rule, insufficient material.
 11. Browser console `chessTutor.move('e4')` works in practice mode only; it is refused during guided lessons and finished games.
 12. With no OpenRouter config, 'Ask the tutor' returns a setup message without error or leaked credentials; with `APP_ENV=production` the endpoint answers `403`.
+13. Lesson mode: all five lessons load and complete fully offline (tutor API reachable is *not* required); lesson 1 accepts both `e4` and `d4`, the knight lesson both knights, the castling lesson both castles, and the promotion lesson any piece choice.
+14. A legal-but-off-objective lesson move is answered with neutral, authored copy — never a blunder claim — and does not change the position or complete the lesson; illegal moves get a rules message without any state mutation.
+15. Hint levels: three clicks reveal text → highlighted squares → answer arrows; hints disappear on restart, mode switch or lesson change and cannot annotate a different lesson.
+16. While reviewing, the status line and FEN show the *viewed* frame; `chessTutor.getState()` still reports the untouched live game.
 
 ### Running the automated tests
 
 ```bash
-npm test            # unit tests: rules, lessons, HistoryCursor, ReplayTimeline (node --test)
-npm run check       # unit tests + PHP syntax lint
-npm run smoke:api   # endpoint contract smoke tests (needs php CLI; boots its own servers)
-npm run test:e2e    # Playwright browser suite (desktop + mobile emulation); boots a dev PHP server
+npm test                # unit tests: rules, lessons, HistoryCursor, ReplayTimeline (node --test)
+npm run validate:lessons # content gate: every shipped lesson JSON validated against pinned chess.js
+npm run check           # unit + lesson validation + PHP syntax lint
+npm run smoke:api       # endpoint contract smoke tests (needs php CLI; boots its own servers)
+npm run test:e2e        # Playwright browser suite (desktop + mobile emulation); boots a dev PHP server
 ```
 
 `npm run test:e2e` uses Chromium via Playwright (installed with `npx playwright install chromium`), drives the real DOM (clicks, drags, taps, keyboard, typed moves) and starts its own `php -S` test server in development mode — no OpenRouter key needed. `scripts/tutor-smoke.sh` additionally verifies the production-mode `403` gate and every malformed-input rejection against the running PHP endpoint. Manual real-device checks on Android Chrome and iOS Safari remain good practice per the matrix in `docs/chesstutor-m1-handoff/docs/M1_BROWSER_TEST_MATRIX.md`.
 
 ## What this starter does NOT include yet
 
-Stockfish evaluation, correct classification of good/bad moves, generic chess lessons loaded from database, persistence, accounts, parent dashboard, 3D board, accessibility testing, and production security controls. In particular, **AI general advice must not be presented as calculated analysis** until engine facts and output validation exist. See `docs/PROJECT_PLAN.md` for detailed architecture, course design and step-by-step milestones.
+Stockfish evaluation, correct classification of good/bad moves, database-backed lessons, persistent progress, accounts, parent dashboard, 3D board, full accessibility audit, and production security controls. The M2 lessons offer authored, deterministic feedback only — no lesson claims engine-verified judgement — and chapter progress lives in page memory until milestone M5. In particular, **AI general advice must not be presented as calculated analysis** until engine facts and output validation exist. See `docs/PROJECT_PLAN.md` for detailed architecture, course design and step-by-step milestones.
 
 ## Architecture and important files
 
 ```
 .htaccess                         # routes every request into public/; blocks dotfiles and private dirs
 apache.conf                       # Apache vhost for the Docker setup (DocumentRoot = repo root)
-docker-compose.yml                # Apache + PHP 8.2, MySQL 8, phpMyAdmin (loopback-only, no auto-login)
+docker-compose.yml                # Apache + PHP 8.2 (loopback port), MySQL 8, phpMyAdmin (loopback-only, no auto-login)
 Dockerfile                        # php:8.2-apache + pdo_mysql + mod_rewrite
-config/config.php.example          # environment file template (tracked sample)
-config/config.php                  # real environment file (gitignored, created per environment)
-config/.env.example                # legacy API configuration template; real .env ignored
-public/.htaccess                   # disables directory listings
-public/index.php                   # HTML shell
-public/vendor/                     # committed browser libraries (served locally, deployable as-is)
+config/config.php.example         # environment file template (tracked sample)
+config/config.php                 # real environment file (gitignored, created per environment)
+config/.env.example               # legacy API configuration template; real .env ignored
+public/.htaccess                  # disables directory listings
+public/index.php                  # HTML shell
+public/content/lessons/*.json     # M2 lesson catalog + five authored beginner lessons (static, offline)
+public/vendor/                    # committed browser libraries (served locally, deployable as-is)
 public/css/app.css                 # all styling
-public/js/GameSession.js            # single source of truth: chess.js state, FEN/PGN, typed parsing
-public/js/BoardView.js              # cm-chessboard adapter: input, markers/arrows, a11y, reduced motion
-public/js/HistoryCursor.js          # view-only replay cursor (never mutates the game)
-public/js/ReplayTimeline.js         # immutable FEN frame list for replay with per-frame metadata
-public/js/LessonEngine.js           # deterministic guided lesson script
-public/js/app.js                    # controller: modes, replay, hints, import/export, endings
+public/js/GameSession.js           # single source of truth: chess.js state, FEN/PGN, typed parsing
+public/js/BoardView.js            # cm-chessboard adapter: input, markers/arrows, a11y, reduced motion
+public/js/HistoryCursor.js         # view-only replay cursor (never mutates the game)
+public/js/ReplayTimeline.js        # immutable FEN frame list for replay with per-frame metadata
+public/js/LessonEngine.js           # deterministic guided demo/lesson script (legacy M0 mode)
+public/js/lessons/                  # M2: LessonRepository, LessonValidator, ObjectiveEvaluator, LessonRunner
+public/js/app.js                    # controller: modes, replay, hints, lessons, import/export, endings
 public/api/tutor.php                # development-gated OpenRouter endpoint
 src/AppConfig.php                   # environment/config loader (env vars > config.php > legacy .env)
 src/OpenRouterClient.php            # backend API adapter
 scripts/copy-vendor.mjs             # copies JS libraries into public/vendor
 scripts/tutor-smoke.sh              # endpoint contract smoke tests (dev + production gates)
+scripts/validate-lessons.mjs         # CI content gate for public/content/lessons
 tests/*.test.mjs                    # unit tests (node --test)
 tests/e2e/                          # Playwright browser suite (desktop + mobile emulation)
 playwright.config.mjs                # projects, dev-server wiring, E2E_BASE_URL override
-.github/workflows/checks.yml         # CI: unit tests, PHP lint, smoke, E2E
+.github/workflows/checks.yml         # CI: unit tests, lesson validation, PHP lint, smoke, E2E
 docs/PROJECT_PLAN.md                # implementation roadmap
 ```
 
@@ -158,4 +171,4 @@ The vendor-copy script retains both permissive-library LICENSE files.
 
 ## Verification transparency
 
-Stage 0 was verified with Node/PHP syntax checks; Milestone 1 additionally runs the unit suite (28 tests), the endpoint smoke suite (10 cases, development and production gates) and a Playwright browser suite (98 tests over desktop Chromium and an emulated Pixel 7) covering pointer, drag, keyboard, typed and touch input, promotion dialogs, replay navigation, PGN/FEN import/export, ending announcements and view/state sync. The results were produced locally; CI repeats them on every push. See `docs/PROJECT_PLAN.md` for the milestone history and remaining work.
+Verified with Node/PHP syntax checks, the unit suite (54 tests), the lesson content gate (`npm run validate:lessons`), the endpoint smoke suite (10 cases, development and production gates) and a Playwright browser suite (~230 test runs over desktop Chromium and an emulated Pixel 7) covering pointer, drag, keyboard, typed and touch input, promotion dialogs, replay navigation (with viewed-frame status/FEN labels), PGN/FEN import/export, stale-tutor isolation, ending announcements, the five structured lessons end to end and view/state sync. The results were produced locally; CI repeats them on every push. See `docs/PROJECT_PLAN.md` for the milestone history and remaining work.
