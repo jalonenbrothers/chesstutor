@@ -112,11 +112,12 @@ No key means the board and lessons work normally; the **Ask the tutor** button r
 ### Running the automated tests
 
 ```bash
-npm test                # unit tests: rules, lessons, HistoryCursor, ReplayTimeline (node --test)
+npm test            # unit tests: rules, lessons, replay, analysis modules (node --test)
+npm run test:php    # offline PHP tests for the provider layer (never calls OpenRouter)
 npm run validate:lessons # content gate: every shipped lesson JSON validated against pinned chess.js
-npm run check           # unit + lesson validation + PHP syntax lint
-npm run smoke:api       # endpoint contract smoke tests (needs php CLI; boots its own servers)
-npm run test:e2e        # Playwright browser suite (desktop + mobile emulation); boots a dev PHP server
+npm run check       # unit + lessons + PHP tests + PHP syntax lint
+npm run smoke:api   # endpoint contract smoke tests (needs php CLI; boots its own servers)
+npm run test:e2e    # Playwright browser suite (desktop + mobile emulation) — OPENROUTER_DISABLED=1
 ```
 
 `npm run test:e2e` uses Chromium via Playwright (installed with `npx playwright install chromium`), drives the real DOM (clicks, drags, taps, keyboard, typed moves) and starts its own `php -S` test server in development mode — no OpenRouter key needed. `scripts/tutor-smoke.sh` additionally verifies the production-mode `403` gate and every malformed-input rejection against the running PHP endpoint. Manual real-device checks on Android Chrome and iOS Safari remain good practice per the matrix in `docs/chesstutor-m1-handoff/docs/M1_BROWSER_TEST_MATRIX.md`.
@@ -124,10 +125,11 @@ npm run test:e2e        # Playwright browser suite (desktop + mobile emulation);
 ## Engine analysis (M3)
 
 - **Engine:** [Stockfish.js 19.0.2](https://www.npmjs.com/package/stockfish) (by Nathan Rugg, built from the official Stockfish 19 sources), pinned with `npm install --save-exact` and copied reproducibly by `npm run vendor` into `public/vendor/stockfish/` — the *lite single-threaded* build (~1.9 MB, no `SharedArrayBuffer`, no cross-origin-isolation headers, works on plain Apache or the PHP dev server). `npm ci` re-copies the assets via `postinstall`.
-- **Licence:** Stockfish is GPLv3. The full licence text ships as `public/vendor/stockfish/COPYING.txt`. The corresponding source code is the [stockfish.js repository](https://github.com/nmrugg/stockfish.js) (matching release tag `v19.0.2`) which wraps the official [Stockfish](https://github.com/official-stockfish/Stockfish) engine. Review the GPL obligations before distributing published assets commercially.
-- **Safety model:** `GameSession`/chess.js stays the single move authority. The engine never mutates state; it only answers explicit, user-triggered `Analyze position` requests (mobile CPU/battery budget). Every engine move and up to three plies of every shown PV are re-validated against chess.js before display. Scores are normalised to White's perspective behind the scenes, but the child-facing UI shows no numbers, eval bars or grades — only verified facts and "one possible move" phrasing.
-- **Failing safe:** a missing Worker/WebAssembly environment, a hung search or a crashed worker yields a friendly message; exact rule-checked facts (mate in one, hanging pieces, checks) still work, because they come from chess.js, not the engine.
-- **Disabling:** export `OPENROUTER_DISABLED=1` only affects the AI tutor; to disable engine analysis deploy without `public/vendor/stockfish/` — the UI degrades automatically. Search time is hard-capped (movetime ≤ 2 s plus a grace timeout) and the worker is torn down whenever you leave practice mode, import a game or start a lesson.
+- **Licence:** Stockfish is GPLv3. The full licence text ships as `public/vendor/stockfish/COPYING.txt`, but the licence file alone may not be the whole story: GPL "corresponding source" duties for published binaries should be reviewed before any public distribution — plan on shipping (or offering) the exact matching source, today the [stockfish.js repo](https://github.com/nmrugg/stockfish.js) at tag `v19.0.2` wrapping the official [Stockfish](https://github.com/official-stockfish/Stockfish) engine.
+- **Safety model:** `GameSession`/chess.js stays the single move authority. The engine never mutates state; it only answers explicit, user-triggered `Analyze position` requests (mobile CPU/battery budget). Every engine move and up to three plies of every shown PV are re-validated against chess.js before display. Scores are normalised to White's perspective behind the scenes, but the child-facing UI shows no numbers, eval bars or grades — only exactly-scoped facts ("after this capture, the opponent has no legal immediate capture there … check other threats first") and "one possible move" phrasing.
+- **Server-side AI (tutor endpoint):** general beginner coaching only. The context sent to OpenRouter is limited to the board FEN, the last move and the student's question; Stockfish lines are *not* sent to OpenRouter, and provider failures surface only typed, allowlisted messages (rate limit, no free provider, timeout) — internal details stay in the server error log. Requests honour `OPENROUTER_TIMEOUT` (default 55 s to accommodate free-model routers like `openrouter/free`; PHP's per-request limit is raised accordingly).
+- **Failing safe:** a missing Worker/WebAssembly environment, a hung search or a crashed worker yields a friendly message plus the rule-checked chess.js facts, which work without the engine.
+- **Disabling:** export `OPENROUTER_DISABLED=1` to switch the tutor endpoint to its offline setup answer; to disable engine analysis deploy without `public/vendor/stockfish/` — the UI degrades automatically. Search time is hard-capped (movetime ≤ 2 s plus a grace timeout) and the worker is torn down whenever you leave practice mode, import a game or start a lesson.
 
 ## What this starter does NOT include yet
 

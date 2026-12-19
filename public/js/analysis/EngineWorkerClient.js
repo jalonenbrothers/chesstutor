@@ -179,7 +179,11 @@ export class EngineWorkerClient {
     const startedAt = Date.now();
     return await new Promise((resolve, reject) => {
       let settled = false;
-      const release = () => { if (this.#activeToken === token) this.#activeToken = 0; };
+      let onAbort = null;
+      const release = () => {
+        if (this.#activeToken === token) this.#activeToken = 0;
+        if (onAbort) signal?.removeEventListener('abort', onAbort);
+      };
       const pending = {
         info: new Map(),
         finish: value => {
@@ -210,12 +214,15 @@ export class EngineWorkerClient {
           this.#engineVersion = null;
         }, movetime + this.bestmoveGraceMs)
       };
-      signal?.addEventListener('abort', () => {
+      // A late abort of an already-settled request must never stop the next
+      // search: the listener detaches itself as soon as this one settles.
+      onAbort = () => {
         // Arm quiet first, then stop: the trailing bestmove is bookkeeping.
         this.#engineWentQuiet();
         this.#post('stop');
         pending.fail(new Error('analysis-cancelled'));
-      }, { once: true });
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
       this.#pending = pending;
       this.#post('ucinewgame');
       this.#post(`setoption name MultiPV value ${Math.max(1, Math.min(MAX_MULTIPV, multipv))}`);
@@ -243,7 +250,15 @@ export class EngineWorkerClient {
   #engineWentQuiet() {
     if (this.#quietPromise) return this.#quietPromise;
     this.#quietPromise = new Promise(resolve => { this.#quietResolver = resolve; });
-    this.#quietTimer = setTimeout(() => this.#engineQuiet(), this.bestmoveGraceMs);
+    // If the trailing bestmove never arrives, treat the engine as wedged:
+    // terminate it so the next request boots a fresh worker rather than
+    // trusting output that may belong to a stale, half-stopped search.
+    this.#quietTimer = setTimeout(() => {
+      this.#worker?.terminate();
+      this.#worker = null;
+      this.#engineVersion = null;
+      this.#engineQuiet();
+    }, this.bestmoveGraceMs);
     return this.#quietPromise;
   }
 

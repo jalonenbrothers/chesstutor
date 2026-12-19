@@ -24,9 +24,11 @@ jobs:
       - run: npm test
       - name: Lesson content validation (pinned chess.js checks all shipped JSON)
         run: npm run validate:lessons
+      - name: PHP unit tests (provider mock, offline only)
+        run: npm run test:php
       - name: PHP syntax checks
         run: |
-          for file in public/index.php public/api/*.php src/*.php; do
+          for file in public/index.php public/api/*.php src/*.php src/Tutor/*.php; do
             php -l "$file"
           done
       - name: AI endpoint contract smoke (dev gate, production gate, validation)

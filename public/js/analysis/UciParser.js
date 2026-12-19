@@ -11,6 +11,9 @@ const KEY_INT = new Map([
   ['nodes', 'nodes'], ['nps', 'nps'], ['time', 'timeMs'], ['hashfull', 'hashfull']
 ]);
 
+/** Anchored UCI move: two squares plus an optional promotion letter. */
+const UCI_MOVE_RE = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
+
 export function isInfoLine(line) {
   return typeof line === 'string' && line.startsWith('info ');
 }
@@ -18,15 +21,12 @@ export function isInfoLine(line) {
 /**
  * Parse an 'info ...' line. Returns null for everything we do not treat as an
  * evaluation: 'info string ...' chatter, lines without both a score and a pv.
- * Score is kept in the mover's (side-to-move) perspective exactly as reported:
+ * The pv is a *contiguous* move sequence: parsing stops at the first token
+ * that is not a well-formed UCI move, so a corrupted token can never splice
+ * two separate branches into a manufactured continuation.
+ * Score stays in the mover's (side-to-move) perspective exactly as reported;
  * normalisation is the analysis service's job, so perspectives can never be
  * mixed silently.
- *
- *   info depth 12 seldepth 14 multipv 1 score cp 34 lowerbound nodes 123 nps 45
- *        time 10 pv e2e4 e7e5 g1f3
- * → { depth: 12, seldepth: 14, multipv: 1,
- *     score: { type: 'mate', value: 3 } | { type: 'cp', value: 34, lowerbound: true },
- *     nodes: 123, nps: 45, timeMs: 10, pv: ['e2e4','e7e5','g1f3'] }
  */
 export function parseInfo(line) {
   if (!isInfoLine(line)) return null;
@@ -60,7 +60,11 @@ export function parseInfo(line) {
       }
     }
     if (token === 'pv') {
-      record.pv = tokens.slice(i + 1).filter(move => /^[a-h][1-8][a-h][1-8]/.test(move) || /^[a-h][1-8][1-8]/.test(move));
+      // contiguous replay: stop at the first non-move token, never splice
+      for (let j = i + 1; j < tokens.length; j += 1) {
+        if (!UCI_MOVE_RE.test(tokens[j])) break;
+        record.pv.push(tokens[j]);
+      }
       break; // pv always ends the line
     }
   }

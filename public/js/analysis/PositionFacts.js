@@ -3,18 +3,22 @@ import { Chess } from 'chess.js';
 const PIECE_VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 
 /**
- * Deterministic, verifiable chess facts for teaching — never evaluation
- * heuristics. Every claim this module reports is exact for the given FEN
- * (computed by replaying candidate lines on chess.js) or absent:
+ * Deterministic, exactly-scoped chess facts for teaching. Every claim this
+ * module reports is verifiable from the position itself (replayed on
+ * chess.js) — nothing here proves a capture is "free", a move is good, or an
+ * exchange wins material. The vocabulary is deliberately precise:
  *
- *   - mate in one: enumerated legal moves whose result is checkmate;
- *   - free captures: legal captures after which the opponent has no
- *     recapture onto the destination square (the "piece left hanging");
- *   - captures that win material net of the cheapest recapture;
- *   - checking moves: exact list of legal moves that give check;
- *   - position state: check / checkmate / stalemate / draw flags.
+ *   - mateInOne: legal moves whose result is checkmate (exact enumeration).
+ *   - captures: every legal capture, each annotated with
+ *     immediateRecaptureOnTarget — whether the opponent has any *legal*
+ *     immediate capture onto the destination square. Captures by pinned
+ *     would-be recapturers correctly show as unanswered (pin respected).
+ *   - exchangeEstimate: a clearly-labelled single-exchange material estimate;
+ *     a heuristic, not a verified tactical claim.
+ *   - checkingMoves: legal moves that give check (exact).
+ *   - position state flags: check / checkmate / stalemate / draw.
  *
- * Nothing here says "best move" or grades anything.
+ * No field asserts anything about the merits of a move.
  */
 export function positionFacts(fen) {
   let game;
@@ -23,15 +27,18 @@ export function positionFacts(fen) {
   } catch {
     return { fen, legal: false };
   }
-  const legalCaptures = [];
+  const captures = [];
   const checkingMoves = [];
   const mates = [];
   for (const move of game.moves({ verbose: true })) {
     const probe = new Chess(fen);
     const played = probe.move({ from: move.from, to: move.to, promotion: move.promotion });
     if (!played) continue;
-    if (probe.isCheckmate()) mates.push(sanRecord(played, probe));
-    if (played.captured) legalCaptures.push(captureRecord(played, probe));
+    if (probe.isCheckmate()) {
+      mates.push(sanRecord(played, probe));
+      continue; // a mate ends the game; not a mere capture/check entry
+    }
+    if (played.captured) captures.push(captureRecord(played, probe));
     else if (probe.isCheck()) checkingMoves.push(sanRecord(played, probe));
   }
   return {
@@ -42,11 +49,12 @@ export function positionFacts(fen) {
     checkmate: game.isCheckmate(),
     stalemate: game.isStalemate(),
     draw: game.isDraw(),
-    insufficientMaterial: game.isInsufficientMaterials?.() ?? game.isInsufficientMaterial(),
+    insufficientMaterial: (game.isInsufficientMaterials?.() ?? game.isInsufficientMaterial()),
     mateInOne: mates,
-    freeCaptures: legalCaptures.filter(record => !record.recapture),
-    winningCaptures: legalCaptures.filter(record => record.recapture && record.netGain > 0),
-    captures: legalCaptures,
+    captures,
+    // captures the opponent cannot legally answer on that square right now;
+    // this says NOTHING about deeper tactics or safety elsewhere.
+    unansweredCaptures: captures.filter(record => !record.immediateRecaptureOnTarget),
     checkingMoves
   };
 }
@@ -56,9 +64,11 @@ function sanRecord(move, probe) {
 }
 
 function captureRecord(move, probe) {
-  // After this capture, can the opponent take back on the same square? If yes,
-  // the honest worst-case is that we trade our moved piece for what we took.
-  const recapture = probe.moves({ verbose: true }).some(reply => reply.to === move.to && reply.captured);
+  // Does the opponent have any LEGAL immediate capture onto the destination?
+  // Pinned recapturers drop out of chess.js's move list automatically, so a
+  // pinned piece cannot create a false 'unanswered' result.
+  const immediateRecaptureOnTarget = probe.moves({ verbose: true })
+    .some(reply => reply.to === move.to && reply.captured);
   const gained = PIECE_VALUE[move.captured] ?? 0;
   const risked = PIECE_VALUE[move.promotion ?? move.piece] ?? 0;
   return {
@@ -67,7 +77,8 @@ function captureRecord(move, probe) {
     to: move.to,
     captured: move.captured,
     piece: move.piece,
-    recapture,
-    netGain: recapture ? gained - risked : gained
+    immediateRecaptureOnTarget,
+    // Heuristic single-exchange material estimate; never a verified claim.
+    exchangeEstimate: { gained, risked, net: immediateRecaptureOnTarget ? gained - risked : gained }
   };
 }

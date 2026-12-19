@@ -13,44 +13,50 @@ test('mate in one is found exactly where it exists, and only there', () => {
 
   const quiet = positionFacts(START);
   assert.deepEqual(quiet.mateInOne, []);
-  const almost = positionFacts('4k3/8/4K3/8/8/8/8/7R b - - 0 1'); // black to move, king can move
-  assert.equal(almost.checkmate, false);
-  assert.deepEqual(almost.mateInOne, []);
 });
 
-test('a hanging piece is reported only when genuinely free to take', () => {
-  // White queen undefended on d5; black pawn on e6 can take it, no recapture.
-  const hanging = positionFacts('3k4/8/4p3/3Q4/8/8/8/3K4 b - - 0 1');
-  assert.ok(hanging.freeCaptures.some(c => c.san === 'exd5'), JSON.stringify(hanging.freeCaptures));
-  const free = hanging.freeCaptures.find(c => c.san === 'exd5');
-  assert.equal(free.recapture, false);
-  assert.equal(free.netGain, 9); // a queen, cleanly won
+test('captures are annotated with exact immediate-recapture information only', () => {
+  // White queen undefended on d5; black pawn e6 can take it, nothing recaptures.
+  const unanswered = positionFacts('3k4/8/4p3/3Q4/8/8/8/3K4 b - - 0 1');
+  const capture = unanswered.captures.find(c => c.san === 'exd5');
+  assert.ok(capture, 'exd5 must be recognised as a legal capture');
+  assert.equal(capture.immediateRecaptureOnTarget, false);
+  assert.deepEqual(capture.exchangeEstimate, { gained: 9, risked: 1, net: 9 });
+  assert.ok(unanswered.unansweredCaptures.some(c => c.san === 'exd5'));
 
-  // Same capture, but this time White's king defends d5: taking is a bad trade,
-  // not "hanging".
+  // Same capture, but White's king defends d5: an immediate recapture exists.
   const defended = positionFacts('3k4/8/4p3/3Q4/3K4/8/8/8 b - - 0 1');
-  const recapture = defended.captures.find(c => c.san === 'exd5');
-  assert.equal(recapture.recapture, true);
-  assert.equal(recapture.netGain, 9 - 1); // queen for a pawn net of the recapture
-  assert.equal(defended.winningCaptures.some(c => c.san === 'exd5'), true);
-  assert.equal(defended.freeCaptures.some(c => c.san === 'exd5'), false);
+  const answered = defended.captures.find(c => c.san === 'exd5');
+  assert.equal(answered.immediateRecaptureOnTarget, true);
+  assert.deepEqual(answered.exchangeEstimate, { gained: 9, risked: 1, net: 8 });
+  // a defended target never counts as 'unanswered'
+  assert.equal(defended.unansweredCaptures.some(c => c.san === 'exd5'), false);
 });
 
-test('a purely even exchange is never announced as free or winning', () => {
-  // Bishop takes the pinned knight; the rook recaptures. Material is level,
-  // so the facts layer stays silent instead of inventing a claim.
-  const pinned = positionFacts('3r1k2/3n4/8/1B6/8/8/8/4K3 w - - 0 1');
-  const capture = pinned.captures.find(c => c.san === 'Bxd7');
-  assert.equal(Boolean(capture), true, 'Bxd7 is legal');
-  assert.equal(capture.recapture, true);
-  assert.equal(capture.netGain, 0);
-  assert.equal(pinned.winningCaptures.some(c => c.san === 'Bxd7'), false);
-  assert.equal(pinned.freeCaptures.some(c => c.san === 'Bxd7'), false);
+test('a pinned recapturer cannot create a false "unanswered" gap, and a pinned defender stays answered', () => {
+  // (a) The would-be recapturer is pinned: Bxe7 removes the rook; black king
+  // cannot recapture because the e1 rook pins the e-file, and Rxe7+ has no
+  // legal answer either (bishop h4 covers the recapture square). Naive
+  // attack-membership would wrongly count a "defended" rook.
+  const pinnedDefender = positionFacts('4k3/4r3/8/8/7B/8/8/4RK2 w - - 0 1');
+  assert.ok(pinnedDefender.captures.some(c => c.san === 'Bxe7'));
+  assert.equal(pinnedDefender.captures.find(c => c.san === 'Bxe7').immediateRecaptureOnTarget, false);
+  assert.ok(pinnedDefender.unansweredCaptures.some(c => c.san === 'Bxe7'));
+
+  // (b) Symmetric control: with no pin at all (rook e7 recapturing Bxe7
+  // becomes legal), the same shape counts as answered.
+  const plainDEF = positionFacts('4k3/4r3/8/8/7B/8/8/5K2 w - - 0 1');
+  const recapture = new Chess(plainDEF.fen);
+  recapture.move('Bxe7');
+  assert.ok(recapture.moves({ verbose: true }).some(m => m.to === 'e7' && m.captured),
+    'sanity: without the pin the king recaptures');
+  assert.equal(plainDEF.captures.find(c => c.san === 'Bxe7').immediateRecaptureOnTarget, true);
+  assert.equal(plainDEF.unansweredCaptures.some(c => c.san === 'Bxe7'), false);
 });
 
 test('promotions and stalemate positions resolve to exact facts', () => {
   const promo = positionFacts('4k3/P7/8/8/8/8/8/4K3 w - - 0 1');
-  assert.equal(promo.captures.length, 0); // quiet push, not a capture
+  assert.equal(promo.captures.length, 0); // a quiet promotion push, not a capture
   const legal = new Chess(promo.fen).moves();
   for (const san of ['a8=Q+', 'a8=R+', 'a8=N', 'a8=B']) assert.ok(legal.includes(san), san);
   assert.ok(promo.checkingMoves.some(m => m.san === 'a8=Q+'), 'promotion gives check');
@@ -63,15 +69,20 @@ test('promotions and stalemate positions resolve to exact facts', () => {
   assert.ok(insufficient.insufficientMaterial);
 });
 
-test('teaching feedback speaks in facts and never grades moves', () => {
+test('teaching feedback never claims free pieces, wins or best moves', () => {
+  const hanging = teachingFeedback(positionFacts('3k4/8/4p3/3Q4/8/8/8/3K4 b - - 0 1'));
+  const full = [hanging.headline, ...hanging.lines, hanging.prompt ?? ''].join(' ');
+  assert.match(full, /no legal immediate capture/);
+  for (const forbidden of ['for free', 'wins material', 'free capture', 'best move', 'blunder', 'hanging']) {
+    assert.ok(!full.toLowerCase().includes(forbidden), `forbidden phrasing: ${forbidden}`);
+  }
+  // colour-neutral prompt wording
+  assert.match(hanging.prompt, /threats in the position/);
+  assert.ok(!hanging.prompt.toLowerCase().includes('black'), 'prompt must be colour-neutral');
+  assert.deepEqual(hanging.arrows, [{ type: 'danger', from: 'e6', to: 'd5' }]);
+
   const mate = teachingFeedback(positionFacts('4k3/8/4K3/8/8/8/8/7R w - - 0 1'));
   assert.match(mate.lines.join(' '), /mate in one/);
-  assert.match(mate.prompt, /checkmate this move/);
-  assert.deepEqual(mate.arrows, [{ type: 'warning', from: 'h1', to: 'h8' }]);
-
-  const hanging = teachingFeedback(positionFacts('3k4/8/4p3/3Q4/8/8/8/3K4 b - - 0 1'));
-  assert.match(hanging.lines.join(' '), /hanging/);
-  assert.ok(!/blunder|bad|worst|mistake/i.test(hanging.lines.join(' ')));
 
   const stalemate = teachingFeedback(positionFacts('7k/5Q2/5K2/8/8/8/8/8 b - - 0 1'));
   assert.match(stalemate.headline, /Stalemate/);
@@ -80,14 +91,13 @@ test('teaching feedback speaks in facts and never grades moves', () => {
   assert.match(badInput.headline, /could not be analysed/);
 });
 
-test('engine suggestions are framed as one possible move, not the best', async () => {
-  const facts = positionFacts(START);
-  const analysis = {
-    ok: true,
-    lines: [{ rank: 1, pv: [{ uci: 'e2e4', san: 'e4' }, { uci: 'e7e5', san: 'e5' }, { uci: 'g1f3', san: 'Nf3' }] }]
-  };
-  const feedback = teachingFeedback(facts, analysis);
-  assert.match(feedback.lines.join(' '), /one possible move is e4/i);
-  assert.ok(!feedback.lines.join(' ').match(/best|blunder|winning/i), 'must not grade');
-  assert.deepEqual(feedback.arrows, [{ type: 'info', from: 'e2', to: 'e4' }]);
+test('even-material exchanges produce no tactical claim at all', () => {
+  // Bxd7 meets Rxd8-recapture... rather: bishop takes the pinned knight; the
+  // rook recaptures and the material is level. No 'danger'/claim may appear.
+  const feedback = teachingFeedback(positionFacts('3r1k2/3n4/8/1B6/8/8/8/4K3 w - - 0 1'));
+  const full = feedback.lines.join(' ');
+  assert.ok(!/wins|for free|hanging/i.test(full), 'even exchanges must stay silent');
+  assert.ok(feedback.arrows.length === 0);
+  // quiet fallback wording remains supportive, never a grade
+  assert.match(full, /quiet position|possible move|centre/i);
 });

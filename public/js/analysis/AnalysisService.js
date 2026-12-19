@@ -41,6 +41,10 @@ export class AnalysisService {
     const turnAtStart = game.turn();
     const raw = await this.#client.analyze(fen, { movetimeMs, multipv, signal });
 
+    // The engine must answer for exactly the position we asked about.
+    if (typeof raw?.fen !== 'string' || raw.fen !== fen) {
+      return { ok: false, error: 'engine-position-mismatch', fen };
+    }
     return this.verify(raw, turnAtStart);
   }
 

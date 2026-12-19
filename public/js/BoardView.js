@@ -3,7 +3,7 @@ import { Markers, MARKER_TYPE } from '/vendor/cm-chessboard/src/extensions/marke
 import { Arrows, ARROW_TYPE } from '/vendor/cm-chessboard/src/extensions/arrows/Arrows.js';
 import { Accessibility } from '/vendor/cm-chessboard/src/extensions/accessibility/Accessibility.js';
 
-const HINT_ARROW_TYPES = { info: ARROW_TYPE.info, warning: ARROW_TYPE.warning };
+const HINT_ARROW_TYPES = { info: ARROW_TYPE.info, warning: ARROW_TYPE.warning, danger: ARROW_TYPE.danger };
 
 /**
  * Thin view adapter. Has no chess rules and no lesson knowledge: it draws

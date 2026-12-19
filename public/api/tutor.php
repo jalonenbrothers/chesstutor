@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require_once dirname(__DIR__, 2) . '/src/AppConfig.php';
+require_once dirname(__DIR__, 2) . '/src/Tutor/TutorProviderException.php';
 require_once dirname(__DIR__, 2) . '/src/OpenRouterClient.php';
 
 // Never let PHP diagnostics bleed into a JSON response body: a stray warning
@@ -99,9 +100,13 @@ try {
     $timeout = AppConfig::openrouterTimeout() ?: OpenRouterClient::DEFAULT_TIMEOUT_SECONDS;
     $client = new OpenRouterClient($key, $model, $timeout);
     send(200, $client->explain($fen, $move, $question), 'ai');
+} catch (TutorProviderException $error) {
+    // Expected, typed provider failures carry a pre-approved client message.
+    error_log('[chess-tutor] provider error ' . $error->errorCode . ': ' . $error->getMessage());
+    send($error->httpStatus >= 400 && $error->httpStatus < 600 ? $error->httpStatus : 502,
+        $error->clientMessage(), 'error');
 } catch (Throwable $error) {
-    // The client's messages are written to be user-facing (no internals);
-    // the operator gets the exception class and message in the error log.
+    // Unexpected internal failures must never leak their text to the browser.
     error_log('[chess-tutor] AI API failed: ' . get_class($error) . ': ' . $error->getMessage());
-    send(502, $error->getMessage() ?: 'The AI tutor could not respond. Please try again later.', 'error');
+    send(500, 'The AI tutor could not respond. Please try again later.', 'error');
 }

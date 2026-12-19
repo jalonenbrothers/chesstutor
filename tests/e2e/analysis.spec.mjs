@@ -126,3 +126,96 @@ test('analysis is hidden outside practice mode and cancelled on exit', async ({ 
   const summary = await page.evaluate(() => window.chessTutor.lastAnalysis());
   expect(summary).toBeNull(); // torn down, not left dangling
 });
+
+/**
+ * M3.5-A acceptance: deterministic request-ownership ordering driven through
+ * a scripted AnalysisService injected via the test seam.
+ */
+function fakeServiceScript() {
+  return `
+    window.__analysisRequests = [];
+    window.chessTutor.__setAnalysisService({
+      async analysePosition(fen, opts) {
+        const deferred = {};
+        deferred.promise = new Promise((resolve, reject) => {
+          deferred.resolve = resolve; deferred.reject = reject;
+        });
+        window.__analysisRequests.push({ fen, opts, deferred });
+        return deferred.promise;
+      },
+      dispose() {}
+    });`;
+}
+
+const okAnalysis = fen => ({
+  ok: true, fen, engineVersion: 'MockFish', elapsedMs: 5, bestmove: null,
+  lines: [{ rank: 1, scoreWhite: null, scoreMover: null, pv: [{ uci: 'e2e4', san: 'e4' }, { uci: 'e7e5', san: 'e5' }], pvVerified: 1, pvWasTruncated: false, depth: 10 }]
+});
+
+const countRequests = page => page.evaluate(() => window.__analysisRequests.length);
+
+test('stopping an analysis releases the UI and the late result never lands', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(fakeServiceScript());
+  await page.click('#analyze-position');
+  await expect(page.locator('#analyze-position')).toHaveText('Stop analysis ◼');
+  await expect(page.locator('#coach-message')).toHaveText('Thinking with the engine…');
+  const first = await countRequests(page);
+  expect(first).toBe(1);
+
+  await page.click('#analyze-position'); // acts as Stop
+  await expect(page.locator('#coach-message')).toHaveText('Analysis stopped.');
+  await expect(page.locator('#analyze-position')).toHaveText('Analyze position ✧');
+
+  // the stopped request settles LATE with a result — it must not paint
+  await page.evaluate(ok => window.__analysisRequests[0].deferred.resolve(JSON.parse(ok)),
+    JSON.stringify(okAnalysis((await state(page)).fen)));
+  await page.waitForTimeout(150);
+  await expect(page.locator('#coach-message')).toHaveText('Analysis stopped.');
+  expect(await page.evaluate(() => window.chessTutor.lastAnalysis())).toBeNull();
+});
+
+test('a new analysis owns the panel even if the old request settles late', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(fakeServiceScript());
+  await page.click('#analyze-position'); // request 1 (never settles on its own)
+  await page.click('#analyze-position'); // stop request 1
+  await expect(page.locator('#coach-message')).toHaveText('Analysis stopped.');
+
+  // start request 2 while request 1 is still formally live in the fake queue
+  await page.click('#analyze-position');
+  await expect(page.locator('#analyze-position')).toHaveText('Stop analysis ◼');
+  expect(await countRequests(page)).toBe(2);
+
+  // stale failure from request 1 arrives now: it must not disable or repaint
+  await page.evaluate(() => window.__analysisRequests[0].deferred.reject(new Error('expired')));
+  await expect(page.locator('#analyze-position')).toHaveText('Stop analysis ◼');
+  await expect(page.locator('#coach-message')).toHaveText('Thinking with the engine…');
+
+  // request 2 resolves — its owner state transition applies normally
+  await page.evaluate(ok => window.__analysisRequests[1].deferred.resolve(JSON.parse(ok)),
+    JSON.stringify(okAnalysis((await state(page)).fen)));
+  await expect(page.locator('#analyze-position')).toHaveText('Analyze position ✧');
+  await expect(page.locator('#coach-message')).toContainText('One possible move');
+  await expect(page.locator('#coach-message')).not.toContainText('stopped');
+  const summary = await page.evaluate(() => window.chessTutor.lastAnalysis());
+  expect(summary.ok).toBe(true);
+});
+
+test('a move invalidates a completed analysis, its note and its arrows', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(fakeServiceScript());
+  await page.click('#analyze-position');
+  await page.evaluate(ok => window.__analysisRequests[0].deferred.resolve(JSON.parse(ok)),
+    JSON.stringify(okAnalysis((await state(page)).fen)));
+  await expect(page.locator('#analysis-note')).toContainText('MockFish');
+  const arrows = await page.evaluate(() => [...document.querySelectorAll('#board g.arrows g.arrow')].length);
+  expect(arrows).toBeGreaterThan(0); // the advisory arrow is on the board
+
+  await page.evaluate(() => window.chessTutor.move('d4'));
+  await page.waitForTimeout(150);
+  expect(await page.evaluate(() => window.chessTutor.lastAnalysis())).toBeNull();
+  await expect(page.locator('#analysis-note')).not.toContainText('MockFish');
+  const arrowsAfter = await page.evaluate(() => [...document.querySelectorAll('#board g.arrows g.arrow')].length);
+  expect(arrowsAfter).toBe(0); // analysis-owned annotation was dropped
+});

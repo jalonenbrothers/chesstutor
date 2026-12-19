@@ -1,18 +1,20 @@
 /**
  * Deterministic, novice-level English wording for verified facts and
  * engine suggestions. Every sentence template here is authored text driven
- * only by data — no LLM, no random phrasing, no chess-quality judgement:
- * the engine's suggestion is always framed as "one possible move", and the
- * only factual claims come from PositionFacts, which verified them first.
+ * only by data — no LLM, no random phrasing, and no chess-quality
+ * judgement anywhere. Statements are scoped to exactly what was verified:
+ * a capture with no immediate legal recapture is described as exactly that,
+ * never as "free" or "winning", because longer tactics may still lurk.
+ * The engine's suggestion is always framed as "one possible move".
  */
 
 const PIECE_NAME = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 
 /**
  * Build the teaching text for one analysed position.
- * `facts` comes from positionFacts(fen); `analysis` (optional) is a
- * verified AnalysisService result. Returns
- * { headline, lines: string[], arrows: [], prompt } — all safe for children.
+ * `facts` comes from positionFacts(fen); `analysis` (optional) is a verified
+ * AnalysisService result. Returns { headline, lines, arrows, prompt } —
+ * all claims either exact or explicitly advisory, always child-friendly.
  */
 export function teachingFeedback(facts, analysis = null) {
   if (!facts || facts.legal !== true) {
@@ -32,12 +34,12 @@ export function teachingFeedback(facts, analysis = null) {
 
   if (facts.checkmate) {
     headline = `Checkmate — ${them} has won.`;
-    lines.push('Every legal move is checked away: the game is over.');
+    lines.push('The game is over: every move is answered by check.');
     return { headline, lines, arrows: [], prompt: null };
   }
   if (facts.stalemate) {
     headline = 'Stalemate — the game is a draw.';
-    lines.push(`${you} has no legal move, but is not in check, so the game ends evenly.`);
+    lines.push(`${you}'s king is not in check, but there is no legal move left — the game ends evenly.`);
     return { headline, lines, arrows: [], prompt: null };
   }
   if (facts.insufficientMaterial) {
@@ -53,7 +55,7 @@ export function teachingFeedback(facts, analysis = null) {
     lines.push(`Careful — ${you}'s king is in check. The next move must answer it.`);
   }
 
-  // Fact 1 (exact): a mate in one exists.
+  // Fact (exact): a mate in one exists.
   if (facts.mateInOne.length > 0) {
     const mate = facts.mateInOne[0];
     lines.push(`There is a way to win right now: a mate in one begins with ${mate.san}!`);
@@ -62,29 +64,24 @@ export function teachingFeedback(facts, analysis = null) {
       headline,
       lines,
       arrows,
-      prompt: `${you} can end the game with checkmate this move. Can you find the move?`
+      prompt: `${you} can end the game with checkmate this move. Can you find it?`
     };
   }
 
-  // Fact 2 (exact): a piece can be taken without any recapture.
-  if (facts.freeCaptures.length > 0) {
-    const free = facts.freeCaptures[0];
-    lines.push(`${them}'s ${PIECE_NAME[free.captured] ?? 'piece'} on ${free.to} is left hanging: ${free.san} takes it for free.`);
-    arrows.push({ type: 'danger', from: free.from, to: free.to });
+  // Fact (exactly scoped): a capture the opponent cannot immediately answer.
+  const unanswered = [];
+  if (typeof facts.unansweredCaptures !== 'undefined') unanswered.push(...facts.unansweredCaptures);
+  if (typeof facts.freeCaptures !== 'undefined') unanswered.push(...facts.freeCaptures); // legacy name
+  if (unanswered.length > 0) {
+    const capture = unanswered[0];
+    lines.push(`After ${capture.san}, ${them} has no legal immediate capture on ${capture.to} to take the piece straight back. Check the rest of the position before deciding.`);
+    arrows.push({ type: 'danger', from: capture.from, to: capture.to });
     return {
       headline,
       lines,
       arrows,
-      prompt: `Before your next move, ask: which of ${them}'s pieces is not defended?`
+      prompt: 'Still look carefully: are there other threats in the position first?'
     };
-  }
-
-  // Fact 3 (computed, modest): a capture that wins material in exchange.
-  if (facts.winningCaptures.length > 0) {
-    const win = facts.winningCaptures[0];
-    lines.push(`${win.san} wins material here: ${them}'s ${PIECE_NAME[win.captured] ?? 'piece'} is worth more than the ${PIECE_NAME[win.piece] ?? 'piece'} you would give up for it.`);
-    arrows.push({ type: 'danger', from: win.from, to: win.to });
-    return { headline, lines, arrows, prompt: 'Can you see what Black could take back?' };
   }
 
   // Advisory only: the engine's top line, validated by AnalysisService.
@@ -92,8 +89,8 @@ export function teachingFeedback(facts, analysis = null) {
     const top = analysis.lines[0];
     const first = top.pv[0];
     if (first) {
-      const continuation = top.pv[1] ? ` A possible answer is ${top.pv[1].san}.` : '';
-      lines.push(`One possible move is ${first.san}.${continuation}`);
+      const continuation = top.pv[1] ? ` A possible answer then is ${top.pv[1].san}.` : '';
+      lines.push(`One possible move is ${first.san}.${continuation} (An engine suggestion — always look with your own eyes, too.)`);
       arrows.push({ type: 'info', from: uciFrom(first.uci), to: uciTo(first.uci) });
       return {
         headline,
@@ -110,7 +107,7 @@ export function teachingFeedback(facts, analysis = null) {
   return {
     headline,
     lines: [...lines, 'No check or capture stands out in this quiet position.'],
-    arrows: [],
+    arrows,
     prompt: 'Look at the centre: which piece would you like to bring closer?'
   };
 }

@@ -108,6 +108,16 @@ test('invalid FENs fail closed before the engine is started', async () => {
   assert.equal(engineCalled, false);
 });
 
+test('a reply bound to a different position is rejected before verification', async () => {
+  // The mock echoes back a corrupted FEN: the service must refuse it outright
+  // instead of verifying moves against a position nobody asked about.
+  const client = scriptedClient(fen => raw(fen.length > 5 ? fen.toUpperCase() : fen, [], null));
+  const service = new AnalysisService({ client });
+  const result = await service.analysePosition(WHITE_TO_MOVE);
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'engine-position-mismatch');
+});
+
 test('service delegates disposal and propagates client errors', async () => {
   const client = {
     disposed: false,

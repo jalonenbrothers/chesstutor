@@ -312,8 +312,9 @@ function refreshInputs() {
 session.subscribe(({ source }) => {
   // Every committed change invalidates superseded tutor replies/promotions.
   generation += 1;
-  // ...and any in-flight engine analysis: the result belongs to an old position.
-  if (source === 'human' || source === 'api' || source === 'undo') cancelAnalysis(true);
+  // ...and any in-flight or completed engine analysis: its result,
+  // note and board arrows belong to the position that has just changed.
+  if (source === 'human' || source === 'api' || source === 'undo') invalidateAnalysis();
   if (applyingControllerTransition) return; // the controller finishes + renders itself
   // A scripted or programmatic move always returns the view to the live position.
   if (source !== 'human' && source !== 'undo' && cursor.isReviewing) cursor.last();
@@ -659,37 +660,48 @@ $('show-legal-toggle').addEventListener('change', e => {
 /**
  * Explicit, on-demand engine analysis for practice mode. The engine is a
  * single shared worker created lazily and torn down when leaving practice.
- * Every delayed result is bound to the position revision it was requested
- * for; any move, undo, reset, import or mode change silently discards it,
- * and every await re-checks the revision before painting anything.
+ *
+ * Request ownership (M3.5-A): every invocation gets its own sequence number
+ * and AbortController. A result, error or cleanup may only be applied by the
+ * request that still owns `analysis` (same seq AND controller AND board
+ * revision AND FEN AND mode); a superseded request can therefore never
+ * repaint the coach, clear the new owner's busy state or leave the button
+ * disabled. `invalidateAnalysis()` is the single invalidation path for
+ * every context change (move, undo, reset, load, import, mode or lesson
+ * switch) and also retires result/note and analysis-owned arrows.
  */
-const analysis = { service: null, controller: null, active: false, unavailable: false };
+const analysis = { seq: 0, service: null, controller: null, active: false, unavailable: false,
+  lastResult: null, lastNote: '', ownsHint: false };
 
 function engineSupported() {
   return typeof self !== 'undefined' && typeof self.Worker === 'function' && typeof WebAssembly === 'object';
 }
 
-function cancelAnalysis(quiet = true) {
-  if (!analysis.active && !analysis.controller) return;
+function invalidateAnalysis({ message = null } = {}) {
+  analysis.seq += 1;
   analysis.controller?.abort();
   analysis.controller = null;
   analysis.active = false;
-  if (!quiet) { coachText = 'Analysis stopped.'; }
-  $('analyze-position').disabled = false;
+  analysis.lastResult = null;
+  analysis.lastNote = '';
+  if (analysis.ownsHint) {
+    board.clearHint();
+    analysis.ownsHint = false;
+    hintActive = false;
+  }
+  if (message !== null) coachText = message;
 }
 
 function teardownAnalysis() {
-  cancelAnalysis(true);
+  invalidateAnalysis();
   analysis.service?.dispose();
   analysis.service = null;
-  analysis.lastResult = null;
-  analysis.lastNote = '';
 }
 
 async function analysePosition() {
   if (mode !== 'practice' || cursor.isReviewing || session.state().gameOver) return;
   if (analysis.active) { // the button doubles as the cancel control
-    cancelAnalysis(false);
+    invalidateAnalysis({ message: 'Analysis stopped.' });
     render();
     return;
   }
@@ -698,6 +710,7 @@ async function analysePosition() {
   if (!facts.legal || !engineSupported()) {
     analysis.unavailable = !engineSupported();
     const fallback = teachingFeedback(facts, null);
+    invalidateAnalysis();
     coachText = [fallback.headline, ...fallback.lines, fallback.prompt].filter(Boolean).join(' ');
     analysis.lastNote = analysis.unavailable
       ? 'Engine analysis needs WebAssembly, which this browser does not provide. Showing rule-checked facts only.'
@@ -706,36 +719,48 @@ async function analysePosition() {
     return;
   }
   analysis.service ??= new AnalysisService({ client: new EngineWorkerClient() });
-  analysis.controller?.abort();
-  analysis.controller = new AbortController();
-  const token = generation;
-  const fenAnalysed = session.state().fen;
+  const seq = ++analysis.seq;
+  const controller = new AbortController();
+  const revision = generation;
+  const fen = session.state().fen;
+  analysis.controller = controller;
   analysis.active = true;
+  analysis.lastResult = null;
   analysis.lastNote = '';
+  const owned = () => analysis.seq === seq && analysis.controller === controller
+    && !controller.signal.aborted && generation === revision
+    && session.state().fen === fen && mode === 'practice' && !cursor.isReviewing;
   coachText = 'Thinking with the engine…';
   render();
   try {
-    const result = await analysis.service.analysePosition(fenAnalysed,
-      { movetimeMs: 400, multipv: 3, signal: analysis.controller.signal });
-    if (generation !== token || session.state().fen !== fenAnalysed
-      || cursor.isReviewing || mode !== 'practice') return; // superseded silently
-    const freshFacts = positionFacts(fenAnalysed);
+    const result = await analysis.service.analysePosition(fen,
+      { movetimeMs: 400, multipv: 3, signal: controller.signal });
+    if (!owned()) return; // superseded requests never paint anything
+    const freshFacts = positionFacts(fen);
     const feedback = teachingFeedback(freshFacts, result);
     coachText = [feedback.headline, ...feedback.lines, feedback.prompt].filter(Boolean).join(' ');
-    if (feedback.arrows.length) { board.showHint({ squares: [], arrows: feedback.arrows }); hintActive = true; }
-    analysis.lastNote = `${result.engineVersion ?? 'Stockfish'} · depth ${result.depth ?? '?'} · ${result.elapsedMs ?? '?'} ms — advisory only, never engine-verified teaching`;
+    if (feedback.arrows.length) {
+      board.clearHint();
+      board.showHint({ squares: [], arrows: feedback.arrows });
+      hintActive = true;
+      analysis.ownsHint = true;
+    }
+    analysis.lastNote = `${result.engineVersion ?? 'Stockfish'} · depth ${result.depth ?? '?'} · ${result.elapsedMs ?? '?'} ms — advisory only, never engine-proven teaching`;
     analysis.lastResult = analysisSummary(result, freshFacts);
   } catch (error) {
-    if (generation !== token) return; // superseded: whatever happened is stale
+    if (!owned()) return; // a stale failure may never overwrite the new owner
     analysis.unavailable = true;
     const fallback = teachingFeedback(facts, null);
     coachText = [`The engine could not answer.`, fallback.headline, ...fallback.lines]
       .filter(Boolean).join(' ');
     analysis.lastNote = 'Showing rule-checked facts only.';
   } finally {
-    analysis.controller = null;
-    analysis.active = false;
-    render();
+    // Owner-only cleanup: only the current request may release its own busyness.
+    if (analysis.seq === seq && analysis.controller === controller) {
+      analysis.controller = null;
+      analysis.active = false;
+      render();
+    }
   }
 }
 
@@ -751,7 +776,7 @@ function analysisSummary(result, facts) {
     facts: facts.legal ? {
       inCheck: facts.inCheck,
       mateInOne: facts.mateInOne.map(m => m.san),
-      freeCaptures: facts.freeCaptures.map(c => c.san)
+      unansweredCaptures: (facts.unansweredCaptures ?? []).map(c => c.san)
     } : null
   };
 }
@@ -939,6 +964,11 @@ window.chessTutor = Object.freeze({
   completedLessons: () => [...course.completed],
   /** Last completed engine analysis summary (null until one finished). */
   lastAnalysis: () => analysis.lastResult ?? null,
+  /**
+   * Test-only seam: inject a fake AnalysisService to drive deterministic
+   * request-ownership scenarios. Never used by the application itself.
+   */
+  __setAnalysisService: service => { teardownAnalysis(); analysis.service = service; },
   setMode: (value) => { if (!['practice', 'guided', 'demo', 'lesson'].includes(value)) return false; $('mode').value = value; startMode(value); return true; }
 });
 

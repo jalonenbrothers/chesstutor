@@ -188,3 +188,69 @@ test('disposed client rejects further work', async () => {
   client.dispose();
   await assert.rejects(() => client.analyze(START), /disposed/);
 });
+
+test('a wedged worker is killed when its trailing bestmove never arrives', async () => {
+  const workers = [];
+  const client = new EngineWorkerClient({
+    workerFactory: () => {
+      const worker = new MockWorker();
+      workers.push(worker);
+      worker.onCommand = command => {
+        standardHandshake(worker)(command);
+        if (command === 'go movetime 800') {
+          worker.emit('info depth 9 multipv 1 score cp 20 pv d2d4');
+          // request 1 hangs: never flushes a bestmove, ignores 'stop'
+        }
+        if (command === 'go movetime 250') worker.emit('bestmove e2e4');
+      };
+      return worker;
+    },
+    bestmoveGraceMs: 60
+  });
+  const first = client.analyze(START, { movetimeMs: 800 });
+  await new Promise(resolve => setTimeout(resolve, 5)); // let search #1 start
+  const second = client.analyze(START, { movetimeMs: 250 }); // stops #1
+  await assert.rejects(() => first, /analysis-superseded/);
+  // grace expires without a stop-flush → wedged worker terminated, fresh one booted
+  const result = await second;
+  assert.equal(result.bestmove, 'e2e4');
+  assert.equal(workers.length, 2, 'a replacement worker must be booted');
+  assert.equal(workers[0].terminated, true, 'the wedged worker was killed');
+  client.dispose();
+});
+
+test('a stale abort signal never disturbs the newer search', async () => {
+  const workers = [];
+  const stops = [];
+  const client = new EngineWorkerClient({
+    workerFactory: () => {
+      const worker = new MockWorker();
+      workers.push(worker);
+      worker.onCommand = command => {
+        standardHandshake(worker)(command);
+        if (command === 'stop') { stops.push(command); return; } // never flush
+        if (command === 'go movetime 250' && workers.indexOf(worker) === 1) {
+          worker.emit('bestmove d2e4'); // only the refreshed worker answers
+        }
+        if (command === 'go movetime 800') {
+          worker.emit('info depth 5 multipv 1 score cp 1 pv d2d4'); // request 1 hangs
+        }
+      };
+      return worker;
+    },
+    bestmoveGraceMs: 60
+  });
+  const controllerA = new AbortController();
+  const first = client.analyze(START, { movetimeMs: 800, signal: controllerA.signal });
+  await new Promise(resolve => setTimeout(resolve, 5)); // #1 live on worker 1
+  const second = client.analyze(START, { movetimeMs: 250 }); // supersedes it: one stop
+  await assert.rejects(() => first, /analysis-superseded/);
+  const result = await second; // fresh worker answers request 2
+  assert.equal(result.bestmove, 'd2e4');
+  assert.equal(workers.length, 2);
+  const stopsBefore = stops.length;
+  controllerA.abort(); // LATE abort of request #1: must not stop the fresh search
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(stops.length, stopsBefore, 'no stop was posted for the stale abort');
+  client.dispose();
+});

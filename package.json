@@ -9,8 +9,9 @@
     "setup": "npm run vendor",
     "postinstall": "npm run vendor",
     "test": "node --test tests/*.test.mjs",
+    "test:php": "php scripts/run-php-tests.php",
     "validate:lessons": "node scripts/validate-lessons.mjs",
-    "check": "npm test && npm run validate:lessons && php -l public/index.php && php -l public/api/tutor.php && php -l src/OpenRouterClient.php",
+    "check": "npm test && npm run validate:lessons && npm run test:php && php -l public/index.php && php -l public/api/tutor.php && php -l src/OpenRouterClient.php && php -l src/Tutor/TutorProviderException.php",
     "test:e2e": "playwright test",
     "smoke:api": "scripts/tutor-smoke.sh"
   },
