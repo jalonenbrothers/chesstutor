@@ -35,6 +35,17 @@ final class AppConfig
         return self::pick('APP_ENV', ['app', 'env']) ?: 'production';
     }
 
+    /**
+     * Request timeout for the tutor endpoint, in seconds. 0 means "not
+     * configured" — the endpoint then falls back to the client default
+     * (free-model routers regularly need 10-60+ seconds).
+     */
+    public static function openrouterTimeout(): int
+    {
+        $value = (int)self::pick('OPENROUTER_TIMEOUT', ['openrouter', 'timeout']);
+        return $value > 0 ? $value : 0;
+    }
+
     private static function pick(string $envVar, array $path, string $legacyKey = ''): string
     {
         // Only a non-empty environment variable overrides the config files:

@@ -3,8 +3,19 @@ declare(strict_types=1);
 
 final class OpenRouterClient
 {
-    public function __construct(private readonly string $key, private readonly string $model)
-    {
+    /**
+     * Free-model routers such as 'openrouter/free' hunt across all free
+     * providers and regularly take 10-60+ seconds; the default therefore
+     * leaves generous headroom. Override with OPENROUTER_TIMEOUT (seconds,
+     * clamped to 5..120).
+     */
+    public const DEFAULT_TIMEOUT_SECONDS = 55;
+
+    public function __construct(
+        private readonly string $key,
+        private readonly string $model,
+        private readonly int $timeoutSeconds = self::DEFAULT_TIMEOUT_SECONDS
+    ) {
     }
 
     public function explain(string $fen, string $lastMove, string $question): string
@@ -16,7 +27,7 @@ final class OpenRouterClient
             'model' => $this->model,
             'stream' => false,
             'temperature' => 0.35,
-            'max_tokens' => 240,
+            'max_tokens' => 320,
             'messages' => [
                 [
                     'role' => 'system',
@@ -40,13 +51,25 @@ final class OpenRouterClient
                 'X-Title: Little Grandmaster (local prototype)'
             ],
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => 5,
-            CURLOPT_TIMEOUT => 20,
+            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_TIMEOUT => max(5, min(120, $this->timeoutSeconds)),
         ]);
         try {
             $body = curl_exec($handle);
             $status = (int)curl_getinfo($handle, CURLINFO_HTTP_CODE);
-            if ($body === false || $status < 200 || $status >= 300) {
+            $curlError = curl_errno($handle);
+            if ($body === false) {
+                // 28 = operation timed out: free-model routers regularly do this.
+                throw new RuntimeException($curlError === CURLE_OPERATION_TIMEDOUT
+                    ? 'The tutor provider timed out. Free models can be slow right now — try again, or pick a specific model if this repeats.'
+                    : 'Tutor provider unreachable.');
+            }
+            if ($status === 503 || $status === 429) {
+                throw new RuntimeException($status === 429
+                    ? 'The tutor provider is rate limiting us. Wait a moment and try again.'
+                    : 'No tutor provider is currently available for this model. Try again soon or pick a specific model.');
+            }
+            if ($status < 200 || $status >= 300) {
                 throw new RuntimeException('Tutor provider unavailable.');
             }
         } finally {

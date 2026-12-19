@@ -9,6 +9,13 @@ require_once dirname(__DIR__, 2) . '/src/OpenRouterClient.php';
 ini_set('display_errors', '0');
 error_reporting(E_ALL);
 
+// Free-model routers such as 'openrouter/free' can legitimately take tens of
+// seconds; PHP's default per-request wall-clock limit would otherwise kill
+// the request before the generous cURL timeout below can do its job.
+if (function_exists('set_time_limit')) {
+    @set_time_limit(120);
+}
+
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
@@ -87,9 +94,14 @@ if (!$key || !$model) {
     send(200, 'The board and guided lessons work offline. To enable AI explanations, copy config/config.php.example to config/config.php (or config/.env.example to config/.env) and set OPENROUTER_API_KEY and OPENROUTER_MODEL. Until Stockfish is integrated, AI replies will be general chess coaching rather than verified move analysis.', 'setup');
 }
 try {
-    $client = new OpenRouterClient($key, $model);
+    // Free-model routers like 'openrouter/free' can take 10-60+ seconds; the
+    // default keeps generous headroom (see OpenRouterClient).
+    $timeout = AppConfig::openrouterTimeout() ?: OpenRouterClient::DEFAULT_TIMEOUT_SECONDS;
+    $client = new OpenRouterClient($key, $model, $timeout);
     send(200, $client->explain($fen, $move, $question), 'ai');
 } catch (Throwable $error) {
-    error_log('[chess-tutor] AI API failed: ' . get_class($error));
-    send(502, 'The AI tutor could not respond. Please try again later.');
+    // The client's messages are written to be user-facing (no internals);
+    // the operator gets the exception class and message in the error log.
+    error_log('[chess-tutor] AI API failed: ' . get_class($error) . ': ' . $error->getMessage());
+    send(502, $error->getMessage() ?: 'The AI tutor could not respond. Please try again later.', 'error');
 }

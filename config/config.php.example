@@ -20,7 +20,12 @@ return [
         // setup message and everything else keeps working.
         'api_key' => '',
         // A model identifier from https://openrouter.ai/models
+        // 'openrouter/free' auto-routes across the free models; it is free
+        // but can take 10-60+ seconds (and sometimes finds no free provider).
+        // Raise OPENROUTER_TIMEOUT if you use a free router and see timeouts.
         'model' => '',
+        // Request timeout in seconds (clamped to 5..120; default 55).
+        'timeout' => 55,
     ],
 
     // Reserved for future milestones (Stage 0 does not use a database yet).
