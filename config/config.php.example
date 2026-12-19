@@ -6,7 +6,8 @@
 // production servers are expected to provide. Keep all credentials outside
 // public/. Environment variables (OPENROUTER_API_KEY, OPENROUTER_MODEL,
 // MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE, APP_ENV) override
-// the values in this file when set.
+// the values in this file when set to a non-empty value. Set
+// OPENROUTER_DISABLED=1 to force the offline setup answer everywhere.
 
 return [
     'app' => [

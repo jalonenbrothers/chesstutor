@@ -11,9 +11,10 @@ final class AppConfig
 
     public static function openrouter(): array
     {
+        $disabled = self::aiDisabled();
         return [
-            'api_key' => self::pick('OPENROUTER_API_KEY', ['openrouter', 'api_key'], 'OPENROUTER_API_KEY'),
-            'model' => self::pick('OPENROUTER_MODEL', ['openrouter', 'model'], 'OPENROUTER_MODEL'),
+            'api_key' => $disabled ? '' : self::pick('OPENROUTER_API_KEY', ['openrouter', 'api_key'], 'OPENROUTER_API_KEY'),
+            'model' => $disabled ? '' : self::pick('OPENROUTER_MODEL', ['openrouter', 'model'], 'OPENROUTER_MODEL'),
         ];
     }
 
@@ -36,10 +37,12 @@ final class AppConfig
 
     private static function pick(string $envVar, array $path, string $legacyKey = ''): string
     {
-        // An explicitly exported variable wins even when it is empty: it lets
-        // test servers deliberately opt out of a locally configured key.
+        // Only a non-empty environment variable overrides the config files:
+        // deployments such as docker-compose commonly export empty defaults
+        // (OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}), which must fall
+        // through to config/config.php instead of masking its real values.
         $env = getenv($envVar);
-        if ($env !== false) {
+        if (is_string($env) && $env !== '') {
             return $env;
         }
         $value = self::path($path);
@@ -54,6 +57,21 @@ final class AppConfig
             }
         }
         return '';
+    }
+
+    /**
+     * Explicit AI kill-switch for test servers and offline deployments:
+     * OPENROUTER_DISABLED=1 forces the offline setup answer even when
+     * config/config.php carries a real, working key. Docker-exported
+     * empty/0/false values mean "not disabled", like everywhere else.
+     */
+    private static function aiDisabled(): bool
+    {
+        $flag = getenv('OPENROUTER_DISABLED');
+        if ($flag === false || $flag === '') {
+            return false;
+        }
+        return !in_array(strtolower($flag), ['0', 'false', 'no', 'off'], true);
     }
 
     private static function path(array $path): mixed

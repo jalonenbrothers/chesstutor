@@ -28,9 +28,12 @@ services:
       - MYSQL_USER=${MYSQL_USER:-chesstutor}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-chesstutorpass}
       - MYSQL_DATABASE=${MYSQL_DATABASE:-chesstutordb}
-      # Optional: export these to override config/config.php values.
+      # Optional: export these to override config/config.php values. Empty
+      # host values fall through to the file. OPENROUTER_DISABLED=1 turns
+      # the AI tutor off entirely (always the offline setup answer).
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - OPENROUTER_MODEL=${OPENROUTER_MODEL:-}
+      - OPENROUTER_DISABLED=${OPENROUTER_DISABLED:-}
     volumes:
       - .:/var/www/html
       - ./apache.conf:/etc/apache2/sites-enabled/000-default.conf:ro

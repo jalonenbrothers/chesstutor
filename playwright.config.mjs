@@ -17,10 +17,12 @@ export default defineConfig({
   webServer: process.env.E2E_BASE_URL
     ? undefined
     : {
-        // Explicitly empty key env vars keep the suite offline and
-        // deterministic even on a dev machine whose config files carry a real
-        // OpenRouter key: no test run may spend money on the billable endpoint.
-        command: `OPENROUTER_API_KEY= OPENROUTER_MODEL= APP_ENV=development php -S 127.0.0.1:${PORT} -t public`,
+        // OPENROUTER_DISABLED=1 keeps the suite offline and deterministic
+        // even on a dev machine whose config files carry a real OpenRouter
+        // key: no test run may spend money on the billable endpoint. (Empty
+        // key env vars would not work: docker-style empty defaults must keep
+        // falling through to the config files.)
+        command: `OPENROUTER_DISABLED=1 APP_ENV=development php -S 127.0.0.1:${PORT} -t public`,
         url: `http://127.0.0.1:${PORT}`,
         reuseExistingServer: true,
         timeout: 15000
