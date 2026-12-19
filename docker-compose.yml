@@ -2,8 +2,7 @@
 #
 # Front door (via the shared Traefik edge router and mkcert TLS):
 #   https://chesstutorstarter.test          -> this app (Apache + PHP)
-#   https://pma.chesstutorstarter.test      -> phpMyAdmin
-# Direct access without Traefik: http://localhost:8083
+# Direct access without Traefik: http://127.0.0.1:8083 (loopback only)
 #
 # phpMyAdmin is a local development convenience ONLY. It is bound to loopback
 # (http://127.0.0.1:8084), has no Traefik router and no auto-login: log in
@@ -21,7 +20,8 @@ services:
     networks:
       - traefik
     ports:
-      - "8083:80"
+      # Loopback-only: never reachable from other machines.
+      - "127.0.0.1:8083:80"
     environment:
       - APP_ENV=development
       - MYSQL_HOST=${MYSQL_HOST:-chesstutor-db}

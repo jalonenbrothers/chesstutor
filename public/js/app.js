@@ -12,8 +12,16 @@ let mode = 'practice';
 let demoIndex = 0;
 let coachText = 'Move a piece to explore the board. Both sides are yours in practice mode.';
 let automatedReply = false;
+/**
+ * Monotonic revision of the current position/context. Bumped on every committed
+ * move, undo, reset, FEN/PGN load and mode/lesson change, so any delayed work
+ * (tutor replies, promotions, hints) can detect that it no longer applies.
+ */
 let generation = 0;
 let hintActive = false;
+/** While a controller transition (PGN import, lesson start) rewrites several
+ * modules of state at once, the session subscription defers to it. */
+let applyingControllerTransition = false;
 
 /** View-only replay state stays completely separate from the live game. */
 const cursor = new HistoryCursor(0);
@@ -33,6 +41,13 @@ function describeStatus(state) {
   if (state.insufficientMaterial) return 'Draw — not enough material left to give checkmate.';
   if (state.draw) return 'Game drawn.';
   return `${state.turn === 'w' ? 'White' : 'Black'} to move${state.check ? ' — CHECK!' : ''}`;
+}
+
+/** Status of the historical frame currently displayed, not the live game. */
+function describeViewedFrame(ply) {
+  const fen = timeline.fenAt(ply);
+  const turn = fen.split(' ')[1] === 'b' ? 'Black' : 'White';
+  return `${turn} to move${timeline.checkAt(ply) ? ' — CHECK!' : ''} — viewed position`;
 }
 
 /* ---------------------------- annotations ----------------------------- */
@@ -233,6 +248,9 @@ function refreshInputs() {
 }
 
 session.subscribe(({ source }) => {
+  // Every committed change invalidates superseded tutor replies/promotions.
+  generation += 1;
+  if (applyingControllerTransition) return; // the controller finishes + renders itself
   // A scripted or programmatic move always returns the view to the live position.
   if (source !== 'human' && source !== 'undo' && cursor.isReviewing) cursor.last();
   if (source !== 'human') refreshBoard(source === 'script' || source === 'demo');
@@ -247,7 +265,10 @@ session.subscribe(({ source }) => {
 
 function render() {
   const state = session.state();
-  $('status').textContent = describeStatus(state);
+  const reviewing = cursor.isReviewing && timeline;
+  // While reviewing, status and FEN must describe the viewed frame, not the
+  // live game; chessTutor.getState() keeps returning the untouched live state.
+  $('status').textContent = reviewing ? describeViewedFrame(cursor.ply) : describeStatus(state);
   $('coach-message').textContent = coachText;
   $('lesson-title').textContent = mode === 'guided' ? OPENING_LESSON.title : mode === 'demo' ? 'Opening demonstration' : 'Free practice';
   $('mode-description').textContent = mode === 'guided' ? OPENING_LESSON.summary : mode === 'demo'
@@ -259,7 +280,7 @@ function render() {
   $('demo-next').hidden = mode !== 'demo';
   $('demo-next').disabled = demoIndex >= DEMONSTRATION.length;
   $('undo').disabled = mode !== 'practice' || cursor.isReviewing || state.history.length === 0;
-  $('fen-display').textContent = state.fen;
+  $('fen-display').textContent = reviewing ? timeline.fenAt(cursor.ply) : state.fen;
   $('review-position').textContent = cursor.isReviewing
     ? `Reviewing move ${cursor.ply} of ${cursor.total}. The live game is untouched — choose Latest to keep playing.`
     : state.gameOver ? 'Game finished — browse the moves or start a new board.' : '';
@@ -273,6 +294,15 @@ function render() {
   updateHintButtons();
 }
 
+/** Initial move number and side from the FEN fields (5th/sixth: turn, fullmove). */
+function startNumbering(initialFen) {
+  const fields = initialFen.trim().split(/\s+/);
+  const turn = fields[1] === 'b' ? 'b' : 'w';
+  const parsed = Number.parseInt(fields[5], 10);
+  const fullmove = Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
+  return { fullmove, whiteFirst: turn !== 'b' };
+}
+
 function renderMoves(state) {
   const moves = $('moves');
   moves.replaceChildren();
@@ -280,21 +310,27 @@ function renderMoves(state) {
     moves.textContent = 'No moves yet — your board is ready.';
     return;
   }
-  for (let i = 0; i < state.history.length; i += 2) {
+  const { fullmove: startMove, whiteFirst } = startNumbering(state.initialFen);
+  const moveNumber = ply => whiteFirst ? startMove + Math.floor(ply / 2) : startMove + Math.floor((ply + 1) / 2);
+  // Rows pair plies along fullmove boundaries; a Black-to-move start means the
+  // first row holds only Black's continuation before White's turn begins.
+  for (let i = 0; i < state.history.length;) {
     const line = document.createElement('div');
     line.className = 'move-pair';
     const n = document.createElement('span');
-    n.textContent = `${Math.floor(i / 2) + 1}.`;
+    const blackContinuation = !whiteFirst && i === 0;
+    n.textContent = `${moveNumber(i)}${blackContinuation ? '…' : '.'}`;
     line.append(n);
-    for (const plyIndex of [i, i + 1]) {
+    const rowEnd = blackContinuation ? i + 1 : i + 2;
+    for (let plyIndex = i; plyIndex < rowEnd && plyIndex < state.history.length; plyIndex += 1) {
       const move = state.history[plyIndex];
-      if (!move) { line.append(document.createElement('span')); continue; }
       const cell = document.createElement('button');
       cell.type = 'button';
       cell.className = 'move-select';
       cell.textContent = move.san;
       cell.dataset.ply = String(plyIndex + 1);
-      cell.setAttribute('aria-label', `Jump to move ${Math.floor(plyIndex / 2) + 1} ${plyIndex % 2 === 0 ? '' : '…'}${move.san}`);
+      const isBlackPly = whiteFirst ? plyIndex % 2 === 1 : plyIndex % 2 === 0;
+      cell.setAttribute('aria-label', `Jump to move ${moveNumber(plyIndex)}${isBlackPly ? '…' : ''} ${move.san}`);
       cell.disabled = mode === 'demo';
       if (cursor.isReviewing && cursor.ply === plyIndex + 1) cell.classList.add('move-row-selected');
       else if (!cursor.isReviewing && plyIndex === state.history.length - 1) cell.classList.add('move-row-latest');
@@ -302,6 +338,7 @@ function renderMoves(state) {
       line.append(cell);
     }
     moves.append(line);
+    i = rowEnd;
   }
 }
 
@@ -374,6 +411,51 @@ $('review-latest').addEventListener('click', () => { exitReview(); render(); });
 
 /* ----------------------- import / export / typed ----------------------- */
 
+/**
+ * Single controller for every PGN import (button and console API). Validates
+ * first via the transactional GameSession.loadPgn; on failure *all* game,
+ * lesson and hint state stays untouched except for a helpful message. On
+ * success one consolidated transition cancels unrelated pending work (promotion
+ * dialog, scripted replies, AI fetches, hints), returns to practice mode and
+ * renders exactly once from the newly consistent state.
+ */
+function importPgn(pgn) {
+  applyingControllerTransition = true;
+  try {
+    const result = session.loadPgn(pgn); // fires the subscription only on success
+    if (!result.ok) {
+      coachText = `${result.error} Your current game is unchanged.`;
+      render();
+      return result;
+    }
+    generation += 1; // supersede any delayed tutor/AI reply for the old game
+    automatedReply = false;
+    cancelPromotionDialog();
+    dismissHintQuietly();
+    mode = 'practice';
+    $('mode').value = 'practice';
+    demoIndex = 0;
+    lesson.reset();
+    board.clearLegalTargets();
+    cursor.last(); // a fresh game has nothing to review yet
+    coachText = 'PGN imported. Browse the moves, or continue playing from here.';
+    rebuildTimeline();
+    refreshAnnotations();
+    refreshBoard(false);
+    refreshInputs();
+    render();
+    return result;
+  } finally {
+    applyingControllerTransition = false;
+  }
+}
+
+/** Clear the hint layer without triggering an intermediate render. */
+function dismissHintQuietly() {
+  board.clearHint();
+  hintActive = false;
+}
+
 $('copy-pgn').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(session.state().pgn); coachText = 'PGN copied.'; }
   catch { coachText = 'Clipboard unavailable. Use Download PGN instead.'; }
@@ -408,27 +490,7 @@ $('load-fen').addEventListener('click', () => {
   coachText = result.ok ? 'Position loaded. Try a legal move.' : result.error;
   render();
 });
-$('import-pgn').addEventListener('click', () => {
-  const pgn = $('pgn-input').value;
-  // Transactional: invalid PGN leaves every bit of game and lesson state untouched.
-  const result = session.loadPgn(pgn);
-  if (!result.ok) { coachText = result.error + ' Your current game is unchanged.'; render(); return; }
-  cancelPromotionDialog();
-  dismissHint();
-  // A pending scripted reply belongs to the pre-import game; never carry it over.
-  generation += 1;
-  automatedReply = false;
-  if (mode !== 'practice') {
-    mode = 'practice';
-    $('mode').value = 'practice';
-    lesson.reset();
-    board.clearLegalTargets();
-  }
-  coachText = 'PGN imported. Browse the moves, or continue playing from here.';
-  refreshBoard(false);
-  render();
-  refreshInputs();
-});
+$('import-pgn').addEventListener('click', () => importPgn($('pgn-input').value));
 $('typed-move-form').addEventListener('submit', e => {
   e.preventDefault();
   const input = $('typed-move');
@@ -446,24 +508,36 @@ $('typed-move-form').addEventListener('submit', e => {
   }
   render();
 });
+let tutorRequestSeq = 0;
+let tutorAbort = null;
+
 $('ask-tutor').addEventListener('click', async () => {
-  const button = $('ask-tutor'); button.disabled = true;
-  const token = generation;
-  const fenBefore = session.state().fen;
+  const button = $('ask-tutor');
+  button.disabled = true;
+  const token = ++tutorRequestSeq;
+  const revision = generation; // must be unchanged when a reply arrives
+  tutorAbort?.abort(); // cancel superseded network work itself
+  const controller = new AbortController();
+  tutorAbort = controller;
   coachText = 'Asking the tutor…'; render();
+  const stillCurrent = () => tutorAbort === controller && revision === generation;
   try {
     const state = session.state();
     const response = await fetch('/api/tutor.php', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fen: state.fen, last_move: state.history.at(-1)?.san ?? '', question: $('question').value.trim() })
+      body: JSON.stringify({ fen: state.fen, last_move: state.history.at(-1)?.san ?? '', question: $('question').value.trim() }),
+      signal: controller.signal
     });
     const result = await response.json();
-    // Ignore replies that belong to an older position, mode or game.
-    if (generation !== token || session.state().fen !== fenBefore) return;
+    // Ignore replies that belong to an older position, mode, game or request.
+    if (!stillCurrent()) return;
     coachText = result.message ?? 'The tutor is unavailable right now.';
-  } catch { coachText = 'Could not reach the tutoring API. Check that PHP is running.'; }
-  finally {
-    button.disabled = false;
+  } catch {
+    if (!stillCurrent()) return; // superseded failures must not repaint the coach
+    coachText = 'Could not reach the tutoring API. Check that PHP is running.';
+  } finally {
+    if (tutorAbort === controller) tutorAbort = null;
+    button.disabled = false; // never left permanently disabled
     render();
   }
 });
@@ -495,14 +569,7 @@ window.chessTutor = Object.freeze({
     startMode('practice');
     return session.loadFen(fen);
   },
-  loadPgn: (pgn) => {
-    const result = session.loadPgn(pgn);
-    if (result.ok && mode !== 'practice') {
-      generation += 1; automatedReply = false;
-      mode = 'practice'; $('mode').value = 'practice'; lesson.reset();
-    }
-    return result;
-  },
+  loadPgn: (pgn) => importPgn(pgn),
   legalMoves: (square) => session.legalMoves(square).map(m => m.san),
   setMode: (value) => { if (!['practice', 'guided', 'demo'].includes(value)) return false; $('mode').value = value; startMode(value); return true; }
 });

@@ -47,6 +47,9 @@ export class BoardView {
     const apply = () => {
       this.board.props.style.animationDuration = this.reducedMotion.matches ? 0 : 230;
     };
+    this.removeReducedMotionListener = () => {
+      this.reducedMotion.removeEventListener?.('change', apply);
+    };
     this.reducedMotion.addEventListener?.('change', apply);
     apply();
   }
@@ -142,7 +145,10 @@ export class BoardView {
     const next = this.board.getOrientation() === COLOR.white ? COLOR.black : COLOR.white;
     return this.board.setOrientation(next, true);
   }
-  destroy() { this.board.destroy(); }
+  destroy() {
+    this.removeReducedMotionListener?.(); // stop watching before dropping the board
+    this.board.destroy();
+  }
 
   /* ---------------------------- annotations ----------------------------- */
 

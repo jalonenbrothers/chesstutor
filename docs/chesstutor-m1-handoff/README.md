@@ -1,5 +1,12 @@
 # Chess Tutor — M1 handoff package
 
+> **Archived (2026-12-19):** M0.5/M1 work from this package has been merged
+> into the repository. The duplicate prototype source and test copies that used
+> to live under `public/`, `tests/` and `.github/` here were removed; only the
+> implementation plan and browser test matrix are kept as historical reference.
+> Current status is tracked in `docs/PROJECT_PLAN.md` and
+> `docs/CHESSTUTOR_NEXT_MILESTONE_M2.md`.
+
 Repo review: `jalonenbrothers/chesstutor` `master` at commit `1fdcc0e67d768935f7fd0974c47b35a666b38877`, 2026-11-21.
 
 **Nothing in this package has been committed to the repository.**
