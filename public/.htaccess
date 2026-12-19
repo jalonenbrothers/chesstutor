@@ -1,1 +1,5 @@
 Options -Indexes
+
+# WebAssembly needs the correct MIME type for streaming compilation in
+# browsers and for Apache's own default types on old versions.
+AddType application/wasm .wasm

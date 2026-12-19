@@ -16,7 +16,8 @@
   },
   "dependencies": {
     "chess.js": "1.4.0",
-    "cm-chessboard": "8.15.4"
+    "cm-chessboard": "8.15.4",
+    "stockfish": "19.0.2"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1"
