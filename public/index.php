@@ -7,6 +7,8 @@
   <meta name="description" content="A calm, playful chess learning sandbox.">
   <title>Little Grandmaster · Chess Tutor</title>
   <link rel="stylesheet" href="/vendor/cm-chessboard/assets/chessboard.css">
+  <link rel="stylesheet" href="/vendor/cm-chessboard/assets/extensions/markers/markers.css">
+  <link rel="stylesheet" href="/vendor/cm-chessboard/assets/extensions/arrows/arrows.css">
   <link rel="stylesheet" href="/css/app.css">
   <script type="importmap">{"imports":{"chess.js":"/vendor/chess.js/chess.js"}}</script>
   <script type="module" src="/js/app.js"></script>
@@ -27,7 +29,25 @@
           <button id="undo" class="outline">↶ Undo</button>
           <button id="flip" class="outline">⇅ Flip board</button>
         </div>
-        <div class="caption">Use your mouse or finger: tap a piece, then a square — or drag it. Legal chess moves only.</div>
+        <form id="typed-move-form" class="typed-move" aria-label="Type a chess move">
+          <label class="field-label" for="typed-move">Type a move</label>
+          <input id="typed-move" type="text" placeholder="e.g. e4, Nf3, e2e4 or a7a8q" autocomplete="off" spellcheck="false" maxlength="12">
+          <button type="submit" class="outline">Play</button>
+        </form>
+        <div class="review" id="review-controls">
+          <div class="review-buttons" role="group" aria-label="Browse earlier positions">
+            <button id="review-first" class="outline" title="Jump to the starting position">⏮ First</button>
+            <button id="review-back" class="outline" title="One move back">◀ Back</button>
+            <button id="review-forward" class="outline" title="One move forward">Forward ▶</button>
+            <button id="review-latest" class="primary" title="Return to the live position">Latest ⏭</button>
+          </div>
+          <p id="review-position" class="review-position" role="status" aria-live="polite"></p>
+        </div>
+        <label class="setting">
+          <input type="checkbox" id="show-legal-toggle" checked>
+          Show legal target squares when I select a piece
+        </label>
+        <div class="caption">Tap a piece and a square, drag it, use the arrows and Enter on a keyboard — or type a move above. Legal chess moves only.</div>
       </section>
 
       <aside class="sidebar" aria-label="Learning companion">
@@ -38,6 +58,10 @@
           <h3 id="lesson-title">Free practice</h3>
           <p id="mode-description">Move pieces for either side and experiment with the rules.</p>
           <div class="lesson-instruction" id="lesson-instruction">Explore freely. Try castling, checks and captures.</div>
+          <div class="hint-buttons">
+            <button id="show-hint" class="outline full" hidden>Show a hint ✧</button>
+            <button id="clear-hint" class="outline full" hidden>Hide the hint</button>
+          </div>
           <button id="demo-next" class="primary full" hidden>Show next move →</button>
         </section>
         <section class="card coach-card">
@@ -50,8 +74,26 @@
             <p class="fine-print">Without an OpenRouter key, this displays an offline setup message. AI explanations are experimental and not engine-verified in this starter.</p>
           </div>
         </section>
-        <section class="card moves-card"><div class="section-header"><h3>Move history</h3><button id="copy-pgn" class="link-button">Copy PGN</button></div><div id="moves" class="moves-list">No moves yet — your board is ready.</div></section>
-        <details class="advanced"><summary>Developer tools · FEN / API</summary><p class="small">Position (FEN)</p><code id="fen-display" class="fen-output"></code><label class="field-label" for="fen-input">Load FEN position</label><input id="fen-input" placeholder="Paste a legal full FEN string"><button id="load-fen" class="outline full">Load FEN</button><p class="small">Open the browser console and try <code>chessTutor.move('e4')</code> or <code>chessTutor.getState()</code>.</p></details>
+        <section class="card moves-card">
+          <div class="section-header"><h3>Move history</h3><button id="copy-pgn" class="link-button">Copy PGN</button></div>
+          <div id="moves" class="moves-list">No moves yet — your board is ready.</div>
+          <p class="fine-print moves-help">Select any move to review that exact position. The live game is never changed while reviewing.</p>
+          <div class="export-buttons">
+            <button id="download-pgn" class="outline full">Download PGN</button>
+            <button id="copy-fen" class="outline full">Copy FEN</button>
+          </div>
+        </section>
+        <details class="advanced"><summary>Developer tools · FEN / PGN / API</summary>
+          <p class="small">Position (FEN)</p>
+          <code id="fen-display" class="fen-output"></code>
+          <label class="field-label" for="fen-input">Load FEN position</label>
+          <input id="fen-input" placeholder="Paste a legal full FEN string">
+          <button id="load-fen" class="outline full">Load FEN</button>
+          <label class="field-label" for="pgn-input">Import PGN game</label>
+          <textarea id="pgn-input" rows="5" placeholder="Paste a PGN game here, then press Import PGN." spellcheck="false"></textarea>
+          <button id="import-pgn" class="outline full">Import PGN</button>
+          <p class="small">In the browser console try <code>chessTutor.move('e4')</code> (practice mode only), <code>chessTutor.loadPgn(pgn)</code> or <code>chessTutor.getState()</code>.</p>
+        </details>
       </aside>
     </main>
     <footer>Built for curiosity, not trophies. · Local prototype v0.1</footer>

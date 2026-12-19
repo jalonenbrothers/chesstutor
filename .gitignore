@@ -12,3 +12,7 @@ config/.env
 
 .DS_Store
 *.log
+
+# Playwright transient artifacts
+/test-results/
+/playwright-report/

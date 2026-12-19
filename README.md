@@ -25,10 +25,10 @@ docker compose up -d --build
 Starts Apache+PHP 8.2 (repo mounted at `/var/www/html`, root `.htaccess` active), MySQL 8 and phpMyAdmin on the shared `traefik` Docker network. Traefik (run separately from the parent `traefik-local` workspace) routes:
 
 - **https://chesstutorstarter.test** — the app
-- **https://pma.chesstutorstarter.test** — phpMyAdmin (auto-login user `chesstutor`)
 - Direct, no-proxy fallback: **http://localhost:8083**
+- phpMyAdmin is loopback-only and login-required: **http://127.0.0.1:8084** (no Traefik hostname, no auto-login)
 
-MySQL defaults: host `chesstutor-db`, database/user/password `chesstutordb` / `chesstutor` / `chesstutorpass` (override with `MYSQL_*` variables). Windows hosts file entries are required for both `.test` domains; TLS uses the certificate mounted at `traefik/certs/chesstutorstarter.test.pem` — see the parent workspace README for the Windows-side `mkcert` flow. After replacing certificates, restart Traefik with `docker compose restart traefik` from `traefik-local/`.
+MySQL defaults: host `chesstutor-db`, database/user/password `chesstutordb` / `chesstutor` / `chesstutorpass` (override with `MYSQL_*` variables). Windows hosts file entries are required for the `.test` domain; TLS uses the certificate mounted at `traefik/certs/chesstutorstarter.test.pem` — see the parent workspace README for the Windows-side `mkcert` flow. After replacing certificates, restart Traefik with `docker compose restart traefik` from `traefik-local/`.
 
 ## Deploying to shared hosting (repository inside public_html)
 
@@ -42,11 +42,11 @@ The root `.htaccess` sends every request to `public/`, refuses all dotfiles (`.g
 
 ### Try the three modes
 
-- **Free practice:** play either colour, undo, flip the board, reset, inspect PGN/FEN, try legal and illegal moves.
-- **Guided first lesson:** play the white moves as requested; the scripted tutor responds for Black. Wrong lesson choices are gently rejected even if otherwise legal.
+- **Free practice:** play either colour, undo, flip the board, reset, type moves (`Nf3`, `e2e4`, `a7a8q`), import/export PGN, copy FEN, browse earlier positions with the review controls without changing the live game.
+- **Guided first lesson:** play the white moves as requested; the scripted tutor responds for Black. Wrong lesson choices are gently rejected even if otherwise legal. A **Show a hint** button draws the practised move as an arrow; hints are suggestions only and disappear on the next move.
 - **Watch a demonstration:** step through an opening without making moves yourself.
 
-On a phone, try tapping a piece and destination square; on desktop try dragging. Pawn promotion asks for queen, rook, bishop or knight.
+On a phone, try tapping a piece and destination square; on desktop try dragging, or the keyboard: Tab to the board, move with the arrow keys and confirm with Enter. Pawn promotion asks for queen, rook, bishop or knight. Legal target squares appear when you select a piece (switchable via the checkbox under the board); the last move is framed and a checked king is flagged. Ending states — checkmate, stalemate, threefold repetition, the fifty-move rule and insufficient material — are announced in plain language on the board.
 
 ### Programmatic API (browser console)
 
@@ -55,14 +55,17 @@ chessTutor.setMode('practice');
 chessTutor.move({ from: 'e2', to: 'e4' }); // or chessTutor.move('e4')
 chessTutor.move('e5');
 chessTutor.legalMoves('g1');             // SAN moves for the knight
-chessTutor.getState();                   // FEN, PGN, turn, game over, history
+chessTutor.getState();                   // FEN, PGN, turn, draw reasons, history, initialFen
+chessTutor.getRendered();                // placement FEN the board actually shows (sync tests)
+chessTutor.isReviewing();                // replay state
 chessTutor.undo();
 chessTutor.loadFen('4k3/P7/8/8/8/8/8/4K3 w - - 0 1');
 chessTutor.move({ from: 'a7', to: 'a8', promotion: 'q' });
+chessTutor.loadPgn('[SetUp "1"]\n[FEN "..."]\n\n1. ... *'); // atomic: bad PGN changes nothing
 chessTutor.reset();
 ```
 
-Moves passed through `chessTutor.move(...)` are always checked for chess legality. For Stage 0, use the programmatic API in **practice mode**; scripted lesson moves have their own guarded sequence.
+Moves passed through `chessTutor.move(...)` are always checked for chess legality. The console API is practice-mode only: it is deliberately locked out of guided lessons, demos and finished games. While replaying an earlier position, pointer and typed input are blocked; a programmatic move exits the review and returns to the live position.
 
 ### Configuration files
 
@@ -79,22 +82,33 @@ cp config/.env.example config/.env
 # Edit config/.env with OPENROUTER_API_KEY and a compatible OPENROUTER_MODEL
 ```
 
-No key means the board and lessons work normally; the **Ask the tutor** button returns a setup message. The endpoint `POST /api/tutor.php` makes server-side calls, so the key is not exposed to the browser. The current endpoint offers **general beginner coaching only**, not engine-verified tactical analysis, and is **local development only**: protect it with authentication, CSRF controls, rate limits, spending caps, logging without child data and stricter input verification before any internet deployment.
+No key means the board and lessons work normally; the **Ask the tutor** button returns a setup message. The endpoint `POST /api/tutor.php` makes server-side calls, so the key is not exposed to the browser. The current endpoint offers **general beginner coaching only**, not engine-verified tactical analysis. It is hard- gated: `APP_ENV` must be `development` (default is `production`, which answers `403`) and requests are limited to 4 KiB of object-encoded JSON with strictly string-typed, structurally validated fields — but it still has no authentication, rate limiting or spending cap, so keep it inside trusted local setups only.
 
 ### Test checkpoints
 
 1. Page renders a full chessboard; all sprites and styles load with no 404s.
-2. e2→e4 works using both mouse drag and click/tap; Black can reply e7→e5.
-3. e2→e5 is rejected; cannot move opponent's piece when it's not their turn.
-4. Legal castling automatically moves the rook; en passant removes the captured pawn.
-5. Pawn at a7 (using FEN above) opens promotion choice and updates to the selected piece.
-6. Undo, reset, board flip, move history and PGN copy work.
-7. Guided mode asks for e4, then automatically plays e5; choosing d4 returns a friendly prompt instead.
-8. Demo mode advances through the scripted opening and disables user input.
-9. Browser console `chessTutor.move('e4')` changes the position and records a move.
-10. With no OpenRouter config, 'Ask the tutor' returns a setup message without error or leaked credentials.
+2. e2→e4 works via mouse drag, click/tap, keyboard and typed input; Black can reply e7→e5.
+3. e2→e5 is rejected; cannot move the opponent's piece; illegal typed moves change nothing.
+4. Legal castling automatically moves the rook; en passant removes the captured pawn from the rendered board.
+5. Pawn at a7 (using FEN above) opens promotion choice and updates to the selected piece; cancelling or switching mode mid-promotion never commits a move.
+6. Undo, reset, board flip, move history, PGN import/export/download, Copy FEN and typed moves work.
+7. Review controls (first/back/forward/latest and clicking any move) show the exact historical FEN view-only; the live game and PGN never change while reviewing.
+8. Guided mode asks for e4, then automatically plays e5; choosing d4 returns a friendly prompt instead; the hint arrow points at the practised move and removes cleanly.
+9. Demo mode advances through the scripted opening and disables user input.
+10. Endings are spoken in plain language: checkmate, stalemate, threefold repetition, fifty-move rule, insufficient material.
+11. Browser console `chessTutor.move('e4')` works in practice mode only; it is refused during guided lessons and finished games.
+12. With no OpenRouter config, 'Ask the tutor' returns a setup message without error or leaked credentials; with `APP_ENV=production` the endpoint answers `403`.
 
-Run `npm test` after installing libraries. PHP lint: `npm run check` (needs PHP CLI in PATH). Mobile browser testing is manual in Stage 0; plan for Playwright smoke tests in Milestone 1.
+### Running the automated tests
+
+```bash
+npm test            # unit tests: rules, lessons, HistoryCursor, ReplayTimeline (node --test)
+npm run check       # unit tests + PHP syntax lint
+npm run smoke:api   # endpoint contract smoke tests (needs php CLI; boots its own servers)
+npm run test:e2e    # Playwright browser suite (desktop + mobile emulation); boots a dev PHP server
+```
+
+`npm run test:e2e` uses Chromium via Playwright (installed with `npx playwright install chromium`), drives the real DOM (clicks, drags, taps, keyboard, typed moves) and starts its own `php -S` test server in development mode — no OpenRouter key needed. `scripts/tutor-smoke.sh` additionally verifies the production-mode `403` gate and every malformed-input rejection against the running PHP endpoint. Manual real-device checks on Android Chrome and iOS Safari remain good practice per the matrix in `docs/chesstutor-m1-handoff/docs/M1_BROWSER_TEST_MATRIX.md`.
 
 ## What this starter does NOT include yet
 
@@ -105,26 +119,31 @@ Stockfish evaluation, correct classification of good/bad moves, generic chess le
 ```
 .htaccess                         # routes every request into public/; blocks dotfiles and private dirs
 apache.conf                       # Apache vhost for the Docker setup (DocumentRoot = repo root)
-docker-compose.yml                # Apache + PHP 8.2, MySQL 8, phpMyAdmin on the traefik network
+docker-compose.yml                # Apache + PHP 8.2, MySQL 8, phpMyAdmin (loopback-only, no auto-login)
 Dockerfile                        # php:8.2-apache + pdo_mysql + mod_rewrite
-config/config.php.example         # environment file template (tracked sample)
-config/config.php                 # real environment file (gitignored, created per environment)
-config/.env.example               # legacy API configuration template; real .env ignored
-public/.htaccess                  # disables directory listings
-public/index.php                  # HTML shell
-public/vendor/                    # committed browser libraries (served locally, deployable as-is)
-public/css/app.css                # all styling
-public/js/GameSession.js          # chess.js state, legal move gateway
-public/js/BoardView.js            # cm-chessboard display and input adapter
-public/js/LessonEngine.js        # deterministic guided lesson script
-public/js/app.js                  # tiny UI controller, mode logic, API integration
-public/api/tutor.php              # optional OpenRouter endpoint
-src/AppConfig.php                 # environment/config loader (env vars > config.php > legacy .env)
-src/OpenRouterClient.php          # backend API adapter
-scripts/copy-vendor.mjs           # copies JS libraries into public/vendor
-scripts/                          # no frontend build required
-tests/                            # Node built-in test runner
-docs/PROJECT_PLAN.md              # implementation roadmap
+config/config.php.example          # environment file template (tracked sample)
+config/config.php                  # real environment file (gitignored, created per environment)
+config/.env.example                # legacy API configuration template; real .env ignored
+public/.htaccess                   # disables directory listings
+public/index.php                   # HTML shell
+public/vendor/                     # committed browser libraries (served locally, deployable as-is)
+public/css/app.css                 # all styling
+public/js/GameSession.js            # single source of truth: chess.js state, FEN/PGN, typed parsing
+public/js/BoardView.js              # cm-chessboard adapter: input, markers/arrows, a11y, reduced motion
+public/js/HistoryCursor.js          # view-only replay cursor (never mutates the game)
+public/js/ReplayTimeline.js         # immutable FEN frame list for replay with per-frame metadata
+public/js/LessonEngine.js           # deterministic guided lesson script
+public/js/app.js                    # controller: modes, replay, hints, import/export, endings
+public/api/tutor.php                # development-gated OpenRouter endpoint
+src/AppConfig.php                   # environment/config loader (env vars > config.php > legacy .env)
+src/OpenRouterClient.php            # backend API adapter
+scripts/copy-vendor.mjs             # copies JS libraries into public/vendor
+scripts/tutor-smoke.sh              # endpoint contract smoke tests (dev + production gates)
+tests/*.test.mjs                    # unit tests (node --test)
+tests/e2e/                          # Playwright browser suite (desktop + mobile emulation)
+playwright.config.mjs                # projects, dev-server wiring, E2E_BASE_URL override
+.github/workflows/checks.yml         # CI: unit tests, PHP lint, smoke, E2E
+docs/PROJECT_PLAN.md                # implementation roadmap
 ```
 
 Keep all secrets and future PHP services **outside `public/`**. Own JavaScript code is ES modules; no framework and no bundler. When saving to MySQL later, expose only deliberate REST routes via PHP.
@@ -139,4 +158,4 @@ The vendor-copy script retains both permissive-library LICENSE files.
 
 ## Verification transparency
 
-This artifact was syntax-checked with Node and PHP; the lesson-only tests were executed successfully. A full `npm install`, real rules tests, and interactive browser run **could not be executed in the artifact-building environment** because outbound package-network access was unavailable. Run the above smoke checklist in WSL/Chrome before accepting Stage 0. Any library-version incompatibility should be fixed in this stage before moving forward.
+Stage 0 was verified with Node/PHP syntax checks; Milestone 1 additionally runs the unit suite (28 tests), the endpoint smoke suite (10 cases, development and production gates) and a Playwright browser suite (98 tests over desktop Chromium and an emulated Pixel 7) covering pointer, drag, keyboard, typed and touch input, promotion dialogs, replay navigation, PGN/FEN import/export, ending announcements and view/state sync. The results were produced locally; CI repeats them on every push. See `docs/PROJECT_PLAN.md` for the milestone history and remaining work.

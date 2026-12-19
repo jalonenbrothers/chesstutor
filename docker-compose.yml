@@ -5,6 +5,10 @@
 #   https://pma.chesstutorstarter.test      -> phpMyAdmin
 # Direct access without Traefik: http://localhost:8083
 #
+# phpMyAdmin is a local development convenience ONLY. It is bound to loopback
+# (http://127.0.0.1:8084), has no Traefik router and no auto-login: log in
+# with the MySQL credentials above. Do not expose it to any network.
+#
 # NOTE: `chesstutor-db` (container name) is used as the MySQL hostname because
 # several LAMP stacks share the external `traefik` network and the service
 # alias `mysql` is ambiguous across stacks.
@@ -65,21 +69,17 @@ services:
     restart: unless-stopped
     networks:
       - traefik
+    ports:
+      # Loopback-only: never reachable from other machines or via Traefik.
+      - "127.0.0.1:8084:80"
     environment:
       PMA_HOST: chesstutor-db
-      PMA_USER: ${MYSQL_USER:-chesstutor}
-      PMA_PASSWORD: ${MYSQL_PASSWORD:-chesstutorpass}
+      # No PMA_USER/PMA_PASSWORD auto-login: the login page always applies.
       PMA_DATABASE: ${MYSQL_DATABASE:-chesstutordb}
       UPLOAD_LIMIT: 64M
     depends_on:
       mysql:
         condition: service_healthy
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.chesstutorpma.rule=Host(`pma.chesstutorstarter.test`)"
-      - "traefik.http.routers.chesstutorpma.entrypoints=websecure"
-      - "traefik.http.routers.chesstutorpma.tls=true"
-      - "traefik.http.services.chesstutorpma.loadbalancer.server.port=80"
 
 networks:
   traefik:

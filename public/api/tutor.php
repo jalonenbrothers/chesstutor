@@ -7,6 +7,12 @@ header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
 
+/**
+ * Prototype AI endpoint. This is a development-gated convenience, not a
+ * public API: there is no authentication, rate limiting or spending cap yet.
+ * Semantic FEN validation happens client-side with chess.js; here we only
+ * enforce a tight structural schema (six fields, sane character classes).
+ */
 function send(int $code, string $message, string $mode = 'error'): never
 {
     http_response_code($code);
@@ -14,21 +20,56 @@ function send(int $code, string $message, string $mode = 'error'): never
     exit;
 }
 
+const MAX_BODY_BYTES = 4096;
+// Piece placement (8 ranks), turn, castling, en passant, halfmove, fullmove.
+const FEN_PATTERN = '/\A(?:[pnbrqkPNBRQK1-8]+\/){7}[pnbrqkPNBRQK1-8]+\s[bw]\s(?:[KQkq]{1,4}|-)\s(?:-|[a-h][36])\s(?:0|[1-9]\d*)\s(?:0|[1-9]\d*)\z/';
+
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header('Allow: POST');
     send(405, 'Please use POST for tutor questions.');
 }
-if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 4096) send(413, 'Message too large.');
-try {
-    $request = json_decode(file_get_contents('php://input') ?: '', true, 64, JSON_THROW_ON_ERROR);
-} catch (JsonException) { send(400, 'Invalid JSON.'); }
-if (!is_array($request)) send(400, 'Expected a JSON object.');
-$fen = (string)($request['fen'] ?? '');
-$move = (string)($request['last_move'] ?? '');
-$question = (string)($request['question'] ?? 'What basic idea should I look for?');
-if (strlen($fen) > 130 || strlen($fen) < 8 || strlen($move) > 20 || preg_match_all('/./us', $question) > 200) {
-    send(422, 'Invalid or oversized chess context.');
+
+// Live AI calls are only allowed inside an explicitly trusted development setup.
+// APP_ENV=development is a convenience gate, not authentication: do not expose
+// this environment to the public internet. Add auth, rate limits and spending
+// caps before any hosted deployment (see PROJECT_PLAN.md M4).
+if (AppConfig::environment() !== 'development') {
+    send(403, 'AI tutoring is unavailable in this environment.');
 }
+
+if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > MAX_BODY_BYTES) {
+    send(413, 'Message too large.');
+}
+$raw = file_get_contents('php://input', false, null, 0, MAX_BODY_BYTES + 1);
+if ($raw === false || strlen($raw) > MAX_BODY_BYTES) {
+    send(413, 'Message too large.');
+}
+try {
+    $request = json_decode($raw, true, 64, JSON_THROW_ON_ERROR);
+} catch (JsonException) { send(400, 'Invalid JSON.'); }
+if (!is_array($request) || array_is_list($request)) { send(400, 'Expected a JSON object.'); }
+
+// Every field must be present and genuinely a string; reject arrays/objects/null.
+if (!is_string($request['fen'] ?? null)) { send(422, 'The position must be a FEN string.'); }
+if (!is_string($request['last_move'] ?? null)) { send(422, 'The last move must be a string.'); }
+if (!is_string($request['question'] ?? null)) { send(422, 'The question must be a string.'); }
+
+$fen = $request['fen'];
+$move = $request['last_move'];
+$question = $request['question'];
+
+if (strlen($fen) < 8 || strlen($fen) > 130 || preg_match(FEN_PATTERN, $fen) !== 1) {
+    send(422, 'Invalid chess position.');
+}
+if (strlen($move) > 20 || preg_match('/\A[\x21-\x7E]{0,18}\z/', $move) !== 1) {
+    // Advisory context only; never treated as verified chess evidence.
+    send(422, 'Invalid last move.');
+}
+$question = trim($question);
+if ($question === '') { send(422, 'Please ask a question.'); }
+if (preg_match('/\A\z/u', $question) === false) { send(422, 'Invalid question encoding.'); }
+if (preg_match_all('/./us', $question) > 200) { send(422, 'The question is too long.'); }
+if (preg_match('/[\x00-\x1F\x7F]/', $question) === 1) { send(422, 'Invalid characters in question.'); }
 
 // Local-dev configuration only; do not place credentials inside public/.
 // Priority: environment variables, then config/config.php (the real,

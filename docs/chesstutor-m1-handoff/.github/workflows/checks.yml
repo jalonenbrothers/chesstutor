@@ -1,0 +1,28 @@
+name: Chess Tutor checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+      - run: npm ci
+      - run: npm test
+      - name: PHP syntax checks
+        run: |
+          for file in public/index.php public/api/*.php src/*.php; do
+            php -l "$file"
+          done
