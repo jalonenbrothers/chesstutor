@@ -1,0 +1,104 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * POST /api/coach.php — M4.1 AI coach endpoint (development-gated).
+ *
+ * Accepts the versioned teaching context built by public/js/tutor/
+ * TeachingContext.js, has it validated and answered by TutorService, and
+ * returns the same response envelope as /api/tutor.php extended with the
+ * context id so the client can drop answers for moved-on boards. The legacy
+ * tutor.php stays untouched until this endpoint is trusted in review.
+ */
+require_once dirname(__DIR__, 2) . '/src/AppConfig.php';
+require_once dirname(__DIR__, 2) . '/src/Tutor/TutorProviderException.php';
+require_once dirname(__DIR__, 2) . '/src/OpenRouterClient.php';
+require_once dirname(__DIR__, 2) . '/src/Tutor/TutorService.php';
+require_once dirname(__DIR__, 2) . '/src/Tutor/OpenRouterProvider.php';
+
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
+header('X-Content-Type-Options: nosniff');
+
+// Analysts never see raw exceptions, and PHP's wall clock accommodates the
+// free-model router timeouts configured below.
+ini_set('display_errors', '0');
+error_reporting(E_ALL);
+if (function_exists('set_time_limit')) {
+    @set_time_limit(120);
+}
+
+function send(int $code, array $payload): never
+{
+    http_response_code($code);
+    echo json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+// Live AI coaching is a development-only convenience, never a public API.
+if (AppConfig::environment() !== 'development') {
+    send(403, ['message' => 'AI coaching is unavailable in this environment.', 'mode' => 'error', 'context_id' => '', 'schema_version' => 1]);
+}
+
+const MAX_BODY_BYTES = 8192;
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Allow: POST');
+    send(405, ['message' => 'Please use POST for coach questions.', 'mode' => 'error', 'context_id' => '', 'schema_version' => 1]);
+}
+if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > MAX_BODY_BYTES) {
+    send(413, ['message' => 'Message too large.', 'mode' => 'error', 'context_id' => '', 'schema_version' => 1]);
+}
+$raw = file_get_contents('php://input', false, null, 0, MAX_BODY_BYTES + 1);
+if ($raw === false || strlen($raw) > MAX_BODY_BYTES) {
+    send(413, ['message' => 'Message too large.', 'mode' => 'error', 'context_id' => '', 'schema_version' => 1]);
+}
+try {
+    $request = json_decode($raw, true, 16, JSON_THROW_ON_ERROR);
+} catch (JsonException) {
+    send(400, ['message' => 'Invalid JSON.', 'mode' => 'error', 'context_id' => '', 'schema_version' => 1]);
+}
+if (!is_array($request) || array_is_list($request) || !isset($request['context']) || !is_array($request['context'])) {
+    send(422, ['message' => 'Expected {"context": {...}}.', 'mode' => 'error', 'context_id' => '', 'schema_version' => 1]);
+}
+
+$config = AppConfig::openrouter();
+// The kill switch allows test/dev deployments to run fully offline even with
+// a real key present in config/config.php.
+if ($config['api_key'] === '' || $config['model'] === '' || AppConfig::aiDisabled()) {
+    require_once dirname(__DIR__, 2) . '/src/Tutor/TutorContextValidator.php';
+    require_once dirname(__DIR__, 2) . '/src/Tutor/TutorPrompt.php';
+    $context = TutorContextValidator::validate($request['context']);
+    send(200, [
+        'message' => TutorPrompt::fallbackMessage($context),
+        'mode' => 'setup',
+        'context_id' => $context['context_id'],
+        'schema_version' => TutorPrompt::REPLY_SCHEMA_VERSION
+    ]);
+}
+
+$timeout = AppConfig::openrouterTimeout() ?: OpenRouterClient::DEFAULT_TIMEOUT_SECONDS;
+$provider = new OpenRouterProvider($config['api_key'], $config['model'], $timeout, null);
+
+try {
+    $service = new TutorService($provider);
+    send(200, $service->coach($request['context']));
+} catch (TutorProviderException $error) {
+    error_log('[chess-tutor] provider error ' . $error->errorCode . ': ' . $error->getMessage());
+    send(
+        $error->httpStatus >= 400 && $error->httpStatus < 600 ? $error->httpStatus : 502,
+        [
+            'message' => $error->clientMessage(),
+            'mode' => 'error',
+            'context_id' => '',
+            'schema_version' => TutorPrompt::REPLY_SCHEMA_VERSION
+        ]
+    );
+} catch (Throwable $error) {
+    error_log('[chess-tutor] coach failed: ' . get_class($error) . ': ' . $error->getMessage());
+    send(500, [
+        'message' => 'The AI tutor could not respond. Please try again later.',
+        'mode' => 'error',
+        'context_id' => '',
+        'schema_version' => TutorPrompt::REPLY_SCHEMA_VERSION
+    ]);
+}
