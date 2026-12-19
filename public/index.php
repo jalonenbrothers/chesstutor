@@ -28,7 +28,9 @@
           <button id="new-game" class="primary">↻ New board</button>
           <button id="undo" class="outline">↶ Undo</button>
           <button id="flip" class="outline">⇅ Flip board</button>
+          <button id="analyze-position" class="outline" hidden>Analyze position ✧</button>
         </div>
+        <p class="fine-print" id="analysis-note" hidden></p>
         <form id="typed-move-form" class="typed-move" aria-label="Type a chess move">
           <label class="field-label" for="typed-move">Type a move</label>
           <input id="typed-move" type="text" placeholder="e.g. e4, Nf3, e2e4 or a7a8q" autocomplete="off" spellcheck="false" maxlength="12">

@@ -5,6 +5,10 @@ import { BoardView } from './BoardView.js';
 import { OPENING_LESSON, DEMONSTRATION, LessonEngine } from './LessonEngine.js';
 import { LessonRepository } from './lessons/LessonRepository.js';
 import { LessonRunner, LESSON_STATUS } from './lessons/LessonRunner.js';
+import { EngineWorkerClient } from './analysis/EngineWorkerClient.js';
+import { AnalysisService } from './analysis/AnalysisService.js';
+import { positionFacts } from './analysis/PositionFacts.js';
+import { teachingFeedback } from './analysis/TeachingFeedback.js';
 
 const $ = id => document.getElementById(id);
 const session = new GameSession();
@@ -308,6 +312,8 @@ function refreshInputs() {
 session.subscribe(({ source }) => {
   // Every committed change invalidates superseded tutor replies/promotions.
   generation += 1;
+  // ...and any in-flight engine analysis: the result belongs to an old position.
+  if (source === 'human' || source === 'api' || source === 'undo') cancelAnalysis(true);
   if (applyingControllerTransition) return; // the controller finishes + renders itself
   // A scripted or programmatic move always returns the view to the live position.
   if (source !== 'human' && source !== 'undo' && cursor.isReviewing) cursor.last();
@@ -368,6 +374,13 @@ function render() {
   $('review-forward').disabled = cursor.isReviewing ? cursor.ply >= cursor.total : true;
   $('review-latest').disabled = !cursor.isReviewing;
   $('show-legal-toggle').checked = prefs.showLegalTargets;
+  // M3: explicit, practice-only engine analysis; blocked while reviewing.
+  const canAnalyse = !cursor.isReviewing && !session.state().gameOver;
+  $('analyze-position').hidden = mode !== 'practice';
+  $('analyze-position').disabled = mode === 'practice' && !canAnalyse;
+  $('analyze-position').textContent = analysis.active ? 'Stop analysis ◼' : 'Analyze position ✧';
+  $('analysis-note').hidden = mode !== 'practice' || !analysis.lastNote;
+  $('analysis-note').textContent = analysis.lastNote ?? '';
   renderMoves(state);
   updateHintButtons();
   renderChapter();
@@ -484,6 +497,7 @@ function renderChapter() {
 function startMode(next) {
   generation += 1; // supersede all delayed tutor/AI work at once
   automatedReply = false;
+  teardownAnalysis(); // leaving any mode stops engine work entirely
   mode = next;
   $('mode').value = next;
   demoIndex = 0;
@@ -535,7 +549,9 @@ async function startLesson(id) {
   if (generation !== token) return;
   applyingControllerTransition = true;
   try {
+    generation += 1;
     automatedReply = false;
+    teardownAnalysis();
     cancelPromotionDialog();
     dismissHintQuietly();
     mode = 'lesson';
@@ -568,6 +584,7 @@ function restartLesson() {
   try {
     generation += 1;
     automatedReply = false;
+    teardownAnalysis();
     cancelPromotionDialog();
     dismissHintQuietly();
     board.clearLegalTargets();
@@ -637,6 +654,110 @@ $('show-legal-toggle').addEventListener('change', e => {
   if (!prefs.showLegalTargets) board.clearLegalTargets();
 });
 
+/* --------------------------- M3 analysis UI ----------------------------- */
+
+/**
+ * Explicit, on-demand engine analysis for practice mode. The engine is a
+ * single shared worker created lazily and torn down when leaving practice.
+ * Every delayed result is bound to the position revision it was requested
+ * for; any move, undo, reset, import or mode change silently discards it,
+ * and every await re-checks the revision before painting anything.
+ */
+const analysis = { service: null, controller: null, active: false, unavailable: false };
+
+function engineSupported() {
+  return typeof self !== 'undefined' && typeof self.Worker === 'function' && typeof WebAssembly === 'object';
+}
+
+function cancelAnalysis(quiet = true) {
+  if (!analysis.active && !analysis.controller) return;
+  analysis.controller?.abort();
+  analysis.controller = null;
+  analysis.active = false;
+  if (!quiet) { coachText = 'Analysis stopped.'; }
+  $('analyze-position').disabled = false;
+}
+
+function teardownAnalysis() {
+  cancelAnalysis(true);
+  analysis.service?.dispose();
+  analysis.service = null;
+  analysis.lastResult = null;
+  analysis.lastNote = '';
+}
+
+async function analysePosition() {
+  if (mode !== 'practice' || cursor.isReviewing || session.state().gameOver) return;
+  if (analysis.active) { // the button doubles as the cancel control
+    cancelAnalysis(false);
+    render();
+    return;
+  }
+  // Facts from chess.js always work; the engine just adds a suggestion.
+  const facts = positionFacts(session.state().fen);
+  if (!facts.legal || !engineSupported()) {
+    analysis.unavailable = !engineSupported();
+    const fallback = teachingFeedback(facts, null);
+    coachText = [fallback.headline, ...fallback.lines, fallback.prompt].filter(Boolean).join(' ');
+    analysis.lastNote = analysis.unavailable
+      ? 'Engine analysis needs WebAssembly, which this browser does not provide. Showing rule-checked facts only.'
+      : '';
+    render();
+    return;
+  }
+  analysis.service ??= new AnalysisService({ client: new EngineWorkerClient() });
+  analysis.controller?.abort();
+  analysis.controller = new AbortController();
+  const token = generation;
+  const fenAnalysed = session.state().fen;
+  analysis.active = true;
+  analysis.lastNote = '';
+  coachText = 'Thinking with the engine…';
+  render();
+  try {
+    const result = await analysis.service.analysePosition(fenAnalysed,
+      { movetimeMs: 400, multipv: 3, signal: analysis.controller.signal });
+    if (generation !== token || session.state().fen !== fenAnalysed
+      || cursor.isReviewing || mode !== 'practice') return; // superseded silently
+    const freshFacts = positionFacts(fenAnalysed);
+    const feedback = teachingFeedback(freshFacts, result);
+    coachText = [feedback.headline, ...feedback.lines, feedback.prompt].filter(Boolean).join(' ');
+    if (feedback.arrows.length) { board.showHint({ squares: [], arrows: feedback.arrows }); hintActive = true; }
+    analysis.lastNote = `${result.engineVersion ?? 'Stockfish'} · depth ${result.depth ?? '?'} · ${result.elapsedMs ?? '?'} ms — advisory only, never engine-verified teaching`;
+    analysis.lastResult = analysisSummary(result, freshFacts);
+  } catch (error) {
+    if (generation !== token) return; // superseded: whatever happened is stale
+    analysis.unavailable = true;
+    const fallback = teachingFeedback(facts, null);
+    coachText = [`The engine could not answer.`, fallback.headline, ...fallback.lines]
+      .filter(Boolean).join(' ');
+    analysis.lastNote = 'Showing rule-checked facts only.';
+  } finally {
+    analysis.controller = null;
+    analysis.active = false;
+    render();
+  }
+}
+
+/** Plain summary of the last completed analysis (console API, tests). */
+function analysisSummary(result, facts) {
+  return {
+    ok: result.ok,
+    fen: result.fen,
+    engineVersion: result.engineVersion ?? null,
+    depth: result.depth ?? null,
+    best: result.ok && result.best ? { san: result.best.san, uci: result.best.uci } : null,
+    lineCount: result.ok ? result.lines.length : 0,
+    facts: facts.legal ? {
+      inCheck: facts.inCheck,
+      mateInOne: facts.mateInOne.map(m => m.san),
+      freeCaptures: facts.freeCaptures.map(c => c.san)
+    } : null
+  };
+}
+
+$('analyze-position').addEventListener('click', () => { void analysePosition(); });
+
 /* ------------------------- review navigation -------------------------- */
 
 $('review-first').addEventListener('click', () => enterReview(cursor.first()));
@@ -665,6 +786,7 @@ function importPgn(pgn) {
     }
     generation += 1; // supersede any delayed tutor/AI reply for the old game
     automatedReply = false;
+    teardownAnalysis();
     cancelPromotionDialog();
     dismissHintQuietly();
     mode = 'practice';
@@ -815,6 +937,8 @@ window.chessTutor = Object.freeze({
     : null,
   /** In-memory chapter completion (page-refresh resets it by design until M5). */
   completedLessons: () => [...course.completed],
+  /** Last completed engine analysis summary (null until one finished). */
+  lastAnalysis: () => analysis.lastResult ?? null,
   setMode: (value) => { if (!['practice', 'guided', 'demo', 'lesson'].includes(value)) return false; $('mode').value = value; startMode(value); return true; }
 });
 
