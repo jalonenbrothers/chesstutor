@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "develop-knight",
+  "chapter": "first-moves",
+  "order": 2,
+  "title": "Wake up a knight",
+  "summary": "Bring a knight towards the middle of the board.",
+  "start_fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+  "student_color": "w",
+  "objective": { "kind": "allowed_san", "moves": ["Nf3", "Nc3"] },
+  "intro": "Pieces on their starting squares are asleep. Knights love the middle of the board — wake one up by jumping it out.",
+  "feedback": {
+    "success": "Wonderful! A knight on f3 (or c3) watches the centre and is ready to jump into the game.",
+    "legal_other": "That move is allowed by the rules, but knights come out best in the middle. Try jumping a knight out today."
+  },
+  "hints": [
+    { "text": "Knights are happiest where they can reach lots of squares — that usually means the middle." },
+    { "text": "Your two knights start on b1 and g1. Pick whichever you like.", "squares": ["b1", "g1"] },
+    { "text": "Jump a knight towards the centre: play Nf3 or Nc3.", "arrows": [ { "from": "g1", "to": "f3" }, { "from": "b1", "to": "c3" } ] }
+  ],
+  "next_lesson": "pawn-capture"
+}

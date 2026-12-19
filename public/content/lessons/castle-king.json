@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "castle-king",
+  "chapter": "first-moves",
+  "order": 4,
+  "title": "Protect your king",
+  "summary": "Tuck the king away with castling.",
+  "start_fen": "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1",
+  "student_color": "w",
+  "objective": { "kind": "allowed_san", "moves": ["O-O", "O-O-O"] },
+  "intro": "A king in the middle can get attacked too easily. Castling is a special two-piece move that whisks your king to safety. Castle either side.",
+  "feedback": {
+    "success": "Beautiful! Castling hides your king behind loyal pawns and wakes your rook up.",
+    "legal_other": "That is a legal move, but keeping the king safe is today's mission. Castle with your king and rook."
+  },
+  "hints": [
+    { "text": "Castling is the only move where two of your own pieces move at once: the king travels two squares towards a rook." },
+    { "text": "Your king waits on e1 with rooks on a1 and h1. Either side works.", "squares": ["e1", "a1", "h1"] },
+    { "text": "Castle king-side (O-O) or queen-side (O-O-O) — drag your king two squares.", "arrows": [ { "from": "e1", "to": "g1" }, { "from": "e1", "to": "c1" } ] }
+  ],
+  "next_lesson": "promote-pawn"
+}

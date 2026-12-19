@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "pawn-capture",
+  "chapter": "first-moves",
+  "order": 3,
+  "title": "Capture with a pawn",
+  "summary": "Learn how pawns capture diagonally.",
+  "start_fen": "4k3/8/8/8/3p4/4P3/8/4K3 w - - 0 1",
+  "student_color": "w",
+  "objective": { "kind": "allowed_san", "moves": ["exd4"] },
+  "intro": "Pawns walk straight forward, but they capture diagonally — one square sideways and forward. A black pawn is sitting nearby: capture it.",
+  "feedback": {
+    "success": "Great capture! Your pawn moved diagonally and took the black pawn away.",
+    "legal_other": "Legal, but capturing is the goal today. Pawns capture on their forward diagonals — aim your pawn at the black pawn."
+  },
+  "hints": [
+    { "text": "Remember: pawns move straight but capture diagonally, one square forward-left or forward-right." },
+    { "text": "Your pawn on e3 has a diagonal neighbour. The black pawn on d4 is right in front of it.", "squares": ["e3", "d4"] },
+    { "text": "Capture the black pawn diagonally: play exd4.", "arrows": [ { "from": "e3", "to": "d4" } ] }
+  ],
+  "next_lesson": "castle-king"
+}

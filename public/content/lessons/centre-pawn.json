@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "centre-pawn",
+  "chapter": "first-moves",
+  "order": 1,
+  "title": "Take the centre",
+  "summary": "See why the four middle squares matter.",
+  "start_fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+  "student_color": "w",
+  "objective": { "kind": "allowed_san", "moves": ["e4", "d4"] },
+  "intro": "The four squares in the middle of the board are the most valuable land in chess. Move one of your centre pawns two squares forward to claim some.",
+  "feedback": {
+    "success": "Excellent! Your pawn now helps control the centre, and your bishops get room to move.",
+    "legal_other": "That is a perfectly legal move, but today's challenge is the centre. Try the pawn in front of your king or queen."
+  },
+  "hints": [
+    { "text": "Look at the four squares in the very middle of the board. You want a piece to influence them." },
+    { "text": "A centre pawn is the easiest way. Find your pawns on the d-file and e-file.", "squares": ["d2", "e2"] },
+    { "text": "Push one of those pawns two squares: play e4 or d4.", "arrows": [ { "from": "e2", "to": "e4" }, { "from": "d2", "to": "d4" } ] }
+  ],
+  "next_lesson": "develop-knight"
+}

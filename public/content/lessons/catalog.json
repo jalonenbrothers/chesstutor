@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "chapters": [
+    {
+      "id": "first-moves",
+      "title": "First moves and ideas",
+      "summary": "Five tiny lessons about starting a game well: the centre, knights, captures, castling and promotion.",
+      "lessons": [
+        { "id": "centre-pawn", "title": "Take the centre" },
+        { "id": "develop-knight", "title": "Wake up a knight" },
+        { "id": "pawn-capture", "title": "Capture with a pawn" },
+        { "id": "castle-king", "title": "Protect your king" },
+        { "id": "promote-pawn", "title": "Promote your pawn" }
+      ]
+    }
+  ]
+}

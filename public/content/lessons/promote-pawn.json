@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "promote-pawn",
+  "chapter": "first-moves",
+  "order": 5,
+  "title": "Promote your pawn",
+  "summary": "March a pawn to the final rank and choose a new piece.",
+  "start_fen": "4k3/P7/8/8/8/8/8/4K3 w - - 0 1",
+  "student_color": "w",
+  "objective": { "kind": "promotion", "target": "a8" },
+  "intro": "A pawn that reaches the last rank becomes any piece you choose — usually a queen. Your pawn is one step away: walk it to a8 and pick its new job.",
+  "feedback": {
+    "success": "Amazing — a brand new piece joins your army! Nearly every promotion picks the queen because she is the strongest.",
+    "legal_other": "Legal, but a promotion is today's goal: only a pawn can become something new, and yours is one square from the finish line."
+  },
+  "hints": [
+    { "text": "Pawns are small but have a big secret: reaching the last row turns them into any piece you like." },
+    { "text": "Your pawn on a7 needs just one step forward to a8.", "squares": ["a7", "a8"] },
+    { "text": "Play the pawn to a8, then choose a piece. The queen is the usual pick.", "arrows": [ { "from": "a7", "to": "a8" } ] }
+  ],
+  "next_lesson": null
+}
