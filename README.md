@@ -1,6 +1,6 @@
 # Little Grandmaster — AI Chess Tutor starter
 
-**Milestones 0–2 of a larger chess-learning application.** Framework-free frontend (vanilla ES modules), PHP API, `cm-chessboard`, and `chess.js` for chess legality. The playable board (M0/M1) plus a data-driven beginner chapter of five AI-free micro-lessons served as static JSON (M2) are implemented; this remains a local teaching prototype, not a production-ready children's service.
+**Milestones 0–3 delivered.** Framework-free frontend (vanilla ES modules), PHP API, `cm-chessboard`, and `chess.js` for chess legality, plus a Stockfish WASM worker for on-demand analysis. The playable board (M0/M1), a data-driven beginner chapter of five micro-lessons (M2, stabilised by an M2.5 review pass) and explicit position analysis with exact chess facts (M3) are implemented; this remains a local teaching prototype, not a production-ready children's service.
 
 ## Quick start (Windows 11 / WSL Ubuntu / LAMP)
 
@@ -42,10 +42,10 @@ The root `.htaccess` sends every request to `public/`, refuses all dotfiles (`.g
 
 ### Try the four modes
 
-- **Free practice:** play either colour, undo, flip the board, reset, type moves (`Nf3`, `e2e4`, `a7a8q`), import/export PGN, copy FEN, browse earlier positions with the review controls without changing the live game.
-- **Learning chapter (M2):** pick one of five short beginner lessons — take the centre, develop a knight, capture with a pawn, castle, promote. Each lesson loads a small position, checks your try against the lesson objective with **authored, deterministic feedback**, and offers up to three progressively more explicit hints (text → squares → move arrows). Legal-but-off-topic moves are explained neutrally and never committed; nothing claims engine-verified judgement. Complete a lesson and press *Next lesson*; completed checks live in page memory only (a refresh restarts the chapter) until milestone M5 adds local persistence.
+- **Free practice:** play either colour, undo, flip the board, reset, type moves (`Nf3`, `e2e4`, `a7a8q`), import/export PGN, copy FEN, browse earlier positions with the review controls without changing the live game — and press **Analyze position ✧** for an explicit, on-demand engine analysis (M3): checked facts first — a mate in one, a hanging piece, a winning capture — and otherwise one *possible* move from Stockfish, drawn as an arrow, always phrased as a suggestion and never as engine-proven teaching. The button doubles as *Stop analysis* while the engine thinks, results are always discarded if the position changes, and analysing never moves a piece.
+- **Learning chapter (M2):** pick one of five short beginner lessons — take the centre, develop a knight, capture with a pawn, castle, promote. Each lesson loads a small position, checks your try against the lesson objective with **authored, deterministic feedback**, and offers up to three progressively more explicit hints (text → squares → move arrows). Legal-but-off-topic moves are explained neutrally and never committed; nothing claims engine-verified judgement. Complete a lesson and press *Next lesson*; completed checks live in page memory only (a refresh restarts the chapter) until milestone M5 adds local persistence. The demonstration mode can also step **backwards** and restart.
 - **Guided first lesson (legacy M0 script):** play the white moves as requested; the scripted tutor responds for Black. Wrong lesson choices are gently rejected even if otherwise legal. A **Show a hint** button draws the practised move as an arrow; hints are suggestions only and disappear on the next move.
-- **Watch a demonstration:** step through an opening without making moves yourself.
+- **Watch a demonstration:** step through an opening without making moves yourself, including **Previous step** and **Restart demo**.
 
 On a phone, try tapping a piece and destination square; on desktop try dragging, or the keyboard: Tab to the board, move with the arrow keys and confirm with Enter. Pawn promotion asks for queen, rook, bishop or knight. Legal target squares appear when you select a piece (switchable via the checkbox under the board); the last move is framed and a checked king is flagged. Ending states — checkmate, stalemate, threefold repetition, the fifty-move rule and insufficient material — are announced in plain language on the board.
 
@@ -107,6 +107,7 @@ No key means the board and lessons work normally; the **Ask the tutor** button r
 14. A legal-but-off-objective lesson move is answered with neutral, authored copy — never a blunder claim — and does not change the position or complete the lesson; illegal moves get a rules message without any state mutation.
 15. Hint levels: three clicks reveal text → highlighted squares → answer arrows; hints disappear on restart, mode switch or lesson change and cannot annotate a different lesson.
 16. While reviewing, the status line and FEN show the *viewed* frame; `chessTutor.getState()` still reports the untouched live game.
+17. Explicit analysis (M3): clicking *Analyze position* returns a verified answer without changing the game — mate-in-one in the checkmate fixture; results are discarded after any move; analysis is disabled while reviewing; when Stockfish (or the Worker API) is unavailable, the app falls back to rule-checked facts.
 
 ### Running the automated tests
 
@@ -120,9 +121,17 @@ npm run test:e2e        # Playwright browser suite (desktop + mobile emulation);
 
 `npm run test:e2e` uses Chromium via Playwright (installed with `npx playwright install chromium`), drives the real DOM (clicks, drags, taps, keyboard, typed moves) and starts its own `php -S` test server in development mode — no OpenRouter key needed. `scripts/tutor-smoke.sh` additionally verifies the production-mode `403` gate and every malformed-input rejection against the running PHP endpoint. Manual real-device checks on Android Chrome and iOS Safari remain good practice per the matrix in `docs/chesstutor-m1-handoff/docs/M1_BROWSER_TEST_MATRIX.md`.
 
+## Engine analysis (M3)
+
+- **Engine:** [Stockfish.js 19.0.2](https://www.npmjs.com/package/stockfish) (by Nathan Rugg, built from the official Stockfish 19 sources), pinned with `npm install --save-exact` and copied reproducibly by `npm run vendor` into `public/vendor/stockfish/` — the *lite single-threaded* build (~1.9 MB, no `SharedArrayBuffer`, no cross-origin-isolation headers, works on plain Apache or the PHP dev server). `npm ci` re-copies the assets via `postinstall`.
+- **Licence:** Stockfish is GPLv3. The full licence text ships as `public/vendor/stockfish/COPYING.txt`. The corresponding source code is the [stockfish.js repository](https://github.com/nmrugg/stockfish.js) (matching release tag `v19.0.2`) which wraps the official [Stockfish](https://github.com/official-stockfish/Stockfish) engine. Review the GPL obligations before distributing published assets commercially.
+- **Safety model:** `GameSession`/chess.js stays the single move authority. The engine never mutates state; it only answers explicit, user-triggered `Analyze position` requests (mobile CPU/battery budget). Every engine move and up to three plies of every shown PV are re-validated against chess.js before display. Scores are normalised to White's perspective behind the scenes, but the child-facing UI shows no numbers, eval bars or grades — only verified facts and "one possible move" phrasing.
+- **Failing safe:** a missing Worker/WebAssembly environment, a hung search or a crashed worker yields a friendly message; exact rule-checked facts (mate in one, hanging pieces, checks) still work, because they come from chess.js, not the engine.
+- **Disabling:** export `OPENROUTER_DISABLED=1` only affects the AI tutor; to disable engine analysis deploy without `public/vendor/stockfish/` — the UI degrades automatically. Search time is hard-capped (movetime ≤ 2 s plus a grace timeout) and the worker is torn down whenever you leave practice mode, import a game or start a lesson.
+
 ## What this starter does NOT include yet
 
-Stockfish evaluation, correct classification of good/bad moves, database-backed lessons, persistent progress, accounts, parent dashboard, 3D board, full accessibility audit, and production security controls. The M2 lessons offer authored, deterministic feedback only — no lesson claims engine-verified judgement — and chapter progress lives in page memory until milestone M5. In particular, **AI general advice must not be presented as calculated analysis** until engine facts and output validation exist. See `docs/PROJECT_PLAN.md` for detailed architecture, course design and step-by-step milestones.
+Correct classification of good/bad/blunder moves, LLM-paraphrased explanations (M4), database-backed lessons, persistent progress, accounts, parent dashboard, 3D board, full accessibility audit, and production security controls. The M2 lessons offer authored, deterministic feedback only; the M3 engine results are advisory and explicitly labelled as such — factual claims are computed or verified with chess.js only. In particular, **AI general advice must not be presented as calculated analysis** until M4's output validation exists. See `docs/PROJECT_PLAN.md` for detailed architecture, course design and step-by-step milestones.
 
 ## Architecture and important files
 
@@ -145,7 +154,9 @@ public/js/HistoryCursor.js         # view-only replay cursor (never mutates the 
 public/js/ReplayTimeline.js        # immutable FEN frame list for replay with per-frame metadata
 public/js/LessonEngine.js           # deterministic guided demo/lesson script (legacy M0 mode)
 public/js/lessons/                  # M2: LessonRepository, LessonValidator, ObjectiveEvaluator, LessonRunner
-public/js/app.js                    # controller: modes, replay, hints, lessons, import/export, endings
+public/js/analysis/                  # M3: EngineWorkerClient, UciParser, AnalysisService, PositionFacts, TeachingFeedback
+public/vendor/stockfish/             # pinned Stockfish.js 19.0.2 lite single-threaded WASM + GPLv3 COPYING
+public/js/app.js                    # controller: modes, replay, hints, lessons, analysis, import/export, endings
 public/api/tutor.php                # development-gated OpenRouter endpoint
 src/AppConfig.php                   # environment/config loader (env vars > config.php > legacy .env)
 src/OpenRouterClient.php            # backend API adapter
@@ -171,4 +182,4 @@ The vendor-copy script retains both permissive-library LICENSE files.
 
 ## Verification transparency
 
-Verified with Node/PHP syntax checks, the unit suite (54 tests), the lesson content gate (`npm run validate:lessons`), the endpoint smoke suite (10 cases, development and production gates) and a Playwright browser suite (~230 test runs over desktop Chromium and an emulated Pixel 7) covering pointer, drag, keyboard, typed and touch input, promotion dialogs, replay navigation (with viewed-frame status/FEN labels), PGN/FEN import/export, stale-tutor isolation, ending announcements, the five structured lessons end to end and view/state sync. The results were produced locally; CI repeats them on every push. See `docs/PROJECT_PLAN.md` for the milestone history and remaining work.
+Verified with Node/PHP syntax checks, the unit suite (86 tests: rules, lessons, replay, UCI parsing, engine client mocks, analysis verification, position facts), the lesson content gate (`npm run validate:lessons`), the endpoint smoke suite (10 cases) and a Playwright browser suite (~180 test runs over desktop Chromium and an emulated Pixel 7) covering pointer, drag, keyboard, typed and touch input, promotion dialogs, replay navigation, PGN/FEN import/export, stale tutor/analysis isolation, the five structured lessons end to end against the real Stockfish WASM worker, and view/state sync. The results were produced locally; CI repeats them on every push. See `docs/PROJECT_PLAN.md` for the milestone history and remaining work.

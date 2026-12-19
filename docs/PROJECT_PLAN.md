@@ -1,6 +1,6 @@
 # AI Chess Tutor — Product and Implementation Plan
 
-**Status:** M0–M2 delivered — playable board (M0), robust board UX with replay, import/export and hardening (M1, plus an M1.5 stabilisation pass), and a data-driven beginner chapter of five lessons with graduated hints (M2). Next: M3 verified analysis engine.  
+**Status:** M0–M3 delivered — playable board (M0), robust board UX with replay, import/export and hardening (M1 + M1.5), a data-driven beginner chapter of five lessons with graduated hints (M2, with the M2.5 review pass applied) and verified browser analysis via a Stockfish Web Worker (M3). Next: M4 AI explanation orchestration.  
 **Scope:** beginners, especially children, but approachable for adults.  
 **Constraints:** PHP/MySQL (LAMP), vanilla JS and CSS, libraries allowed, minimal dependencies, OOP where useful, DRY, tests first, short independently verifiable milestones.
 
@@ -250,7 +250,13 @@ Each milestone is intended as a small PR: tests and documentation, implementatio
 
 **Known M2 limitations:** chapter progress is in-memory only (by scope decision, M5); the guided M0 script remains legacy until its content migration; lesson copy is English-only; promotion lesson teaches the choice but not underpromotion tactics.
 
-### M3 — Verified analysis engine (next)
+**M2.5 corrective pass (delivered):** stale selected-lesson restart fixed (New board no longer resurrects a stale lesson), lesson copy corrected against its position, validator hardened (id format, requested-id match, array-shape guards — returns errors instead of throwing), demonstration rewind (Previous step / Restart demo), and "works offline" wording replaced with "works without an AI connection" everywhere.
+
+### M3 — Verified analysis engine (delivered)
+
+**Build:** Stockfish.js lite single-threaded pinned at 19.0.2 and served from committed vendor assets; a single Worker speaks UCI through `EngineWorkerClient`; `UciParser` turns lines into records; `AnalysisService` validates every engine move/PV against chess.js (illegals never reach the UI) and normalises score perspective to White with bounds/mate kept explicit; `PositionFacts` computes exact per-FEN facts (mate-in-one enumeration, free/winning captures, checks) independent of the engine; `TeachingFeedback` renders deterministic novice-friendly wording with verified facts first and engine output framed as "one possible move". Explicit, on-request analysis button in practice mode with busy/cancel, hard timeouts, worker teardown on every context change and facts-only fallback when the engine or Worker API is unavailable. **Tests:** 26 analysis-mocked/fixture unit tests and 14 Playwright cases incl. real WASM runs on desktop and Pixel 7. **Exit gate met:** complete proven Milistone gate (npm ci/test/validate/check/smoke/e2e — 86+10+166 green, 2 by-design skips); no route from engine output to unvalidated moves; GPL COPYING shipped beside the binaries.
+
+### M4 — AI explanation orchestration (next)
 
 **Build:** Stockfish via a browser Web Worker initially (off main thread); bounded CPU/memory/time; move grading threshold tuned for novices, check/capture/threat detectors, simple mate-in-one and hanging-piece examples, deterministic alternatives. Consider PHP-hosted engine later only if persistence and load justify it. **Tests:** known FEN test suite with tactical assertions; low-depth ambiguity tests; browser CPU/fallback tests. **Exit:** no explanations claim a tactic unverified by position facts. Review Stockfish GPLv3 redistribution/source obligations before shipping binaries.
 
@@ -296,8 +302,8 @@ Each deliverable should include: changed-file list, test output, browser smoke s
 
 ## 11. Immediate decisions / backlog priorities
 
-**Done:** M0 board skeleton, M1 board UX, M1.5 stabilisation and M2 lesson chapter, all under CI with green automated suites.
+**Done:** M0 board skeleton, M1 board UX, M1.5 stabilisation, M2 + M2.5 lesson chapter, M3 verified analysis — all under CI with green automated suites.
 
-**Next:** M3 — Stockfish-in-worker verified position facts, then M4 AI explanation orchestration. These two should precede any AI grading of student moves: the lesson system from M2 defines what is learned; M3/M4 make tactical statements trustworthy.
+**Next:** M4 — AI explanation orchestration on top of the M3 facts: the LLM paraphrases deterministic, verified facts, never invents them, with strict output validation. No AI grading of student moves before then.
 
 **Not yet:** multiplayer, rating/Elo matchmaking, leaderboards, complex opening book, cloud analysis clusters, model fine-tuning, automated lesson content publication, real-time speech, highly detailed 3D environments. These offer little value until the core teaching loop is demonstrated.
