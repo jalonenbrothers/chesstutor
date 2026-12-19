@@ -10,7 +10,10 @@ PASS=0
 FAIL=0
 
 start_server() {
-  APP_ENV="$1" php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
+  # Explicitly empty key env vars force the offline setup path: with a real
+  # key in config/config.php or config/.env the dev-gate check below would
+  # otherwise make billable OpenRouter calls from the test suite.
+  OPENROUTER_API_KEY= OPENROUTER_MODEL= APP_ENV="$1" php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 50); do
     curl -s -o /dev/null "$BASE/" && break

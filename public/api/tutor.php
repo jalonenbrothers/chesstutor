@@ -3,6 +3,12 @@ declare(strict_types=1);
 require_once dirname(__DIR__, 2) . '/src/AppConfig.php';
 require_once dirname(__DIR__, 2) . '/src/OpenRouterClient.php';
 
+// Never let PHP diagnostics bleed into a JSON response body: a stray warning
+// in front of the JSON makes the client treat even valid replies as network
+// failures. Errors keep going to the error log.
+ini_set('display_errors', '0');
+error_reporting(E_ALL);
+
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');

@@ -36,8 +36,10 @@ final class AppConfig
 
     private static function pick(string $envVar, array $path, string $legacyKey = ''): string
     {
+        // An explicitly exported variable wins even when it is empty: it lets
+        // test servers deliberately opt out of a locally configured key.
         $env = getenv($envVar);
-        if (is_string($env) && $env !== '') {
+        if ($env !== false) {
             return $env;
         }
         $value = self::path($path);
@@ -75,12 +77,41 @@ final class AppConfig
         return self::$values;
     }
 
+    /**
+     * Line-based parser for the legacy config/.env file. Deliberately does
+     * NOT use parse_ini_file(): PHP 8 rejects the '#' comment lines that the
+     * documented .env.example ships with, emits a warning per request and
+     * silently discards every value. Accepts 'KEY=value', trims whitespace,
+     * drops '#' / ';' comment lines, and unwraps a single pair of quotes.
+     */
     private static function legacy(): array
     {
         if (self::$legacy === null) {
-            self::$legacy = is_file(self::LEGACY_ENV_FILE)
-                ? (parse_ini_file(self::LEGACY_ENV_FILE, false, INI_SCANNER_RAW) ?: [])
-                : [];
+            self::$legacy = [];
+            if (is_file(self::LEGACY_ENV_FILE) && is_readable(self::LEGACY_ENV_FILE)) {
+                $lines = file(self::LEGACY_ENV_FILE, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+                foreach ($lines ?: [] as $line) {
+                    $line = trim((string)$line);
+                    if ($line === '' || $line[0] === '#' || $line[0] === ';' || $line[0] === '[') {
+                        continue; // comments and ini section headers
+                    }
+                    $separator = strpos($line, '=');
+                    if ($separator === false) {
+                        continue;
+                    }
+                    $key = trim(substr($line, 0, $separator));
+                    $value = trim(substr($line, $separator + 1));
+                    if ($key === '' || ($key[0] ?? '') === '"' || str_contains($key, ' ')) {
+                        continue;
+                    }
+                    if (strlen($value) >= 2
+                        && (($value[0] === '"' && str_ends_with($value, '"'))
+                            || ($value[0] === "'" && str_ends_with($value, "'")))) {
+                        $value = substr($value, 1, -1);
+                    }
+                    self::$legacy[$key] = $value;
+                }
+            }
         }
         return self::$legacy;
     }
