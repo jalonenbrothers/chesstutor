@@ -93,7 +93,20 @@ if ($config['api_key'] === '' || $config['model'] === '') {
 }
 
 $timeout = AppConfig::openrouterTimeout() ?: OpenRouterClient::DEFAULT_TIMEOUT_SECONDS;
-$provider = new OpenRouterProvider($config['api_key'], $config['model'], $timeout, null);
+// Test-only transport seam: this endpoint is already production-gated to 403
+// above, so in the development environment an operator may point
+// CHESSTUTOR_TEST_TRANSPORT at a PHP file returning a callable transport
+// (url, body, headers, timeout) -> TutorHttpResult. CI uses it to exercise
+// configured-credential routing with ZERO outbound network calls; no
+// provider URL or arbitrary endpoint is honoured, and production ignores
+// the variable entirely.
+$transport = null;
+$testTransport = getenv('CHESSTUTOR_TEST_TRANSPORT');
+if (is_string($testTransport) && $testTransport !== '' && is_file($testTransport)) {
+    $loaded = require $testTransport;
+    $transport = is_callable($loaded) ? $loaded : null;
+}
+$provider = new OpenRouterProvider($config['api_key'], $config['model'], $timeout, $transport);
 
 try {
     $service = new TutorService($provider);

@@ -109,13 +109,13 @@ done
 stop_server
 trap - EXIT
 
-echo "== configured (dummy) key: provider boundary =="
-# A configured-but-fake key must reach the provider boundary without a PHP
-# fatal (P0-A)and degrade to the deterministic fallback — never the offline
-# setup answer, which would prove the provider was never contacted. An
-# invalid key spends nothing: OpenRouter answers 401, and a network-less
-# environment fails the transport; both paths end in the same safe fallback.
+echo "== configured (dummy) key + offline test transport =="
+# P0-A regression coverage without any network dependency: the dev-only
+# CHESSTUTOR_TEST_TRANSPORT seam replaces the cURL transport with the
+# in-repo fake, so a configured key reaches the provider boundary fully
+# offline and deterministically (mode "ai", rendered from validated ids).
 start_dummy_key_server() {
+  CHESSTUTOR_TEST_TRANSPORT="$(pwd)/tests/fixtures/fake-openrouter-transport.php" \
   OPENROUTER_API_KEY='sk-or-dummy-key-for-tests' OPENROUTER_MODEL='dummy/model' \
     APP_ENV=development php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
   SERVER_PID=$!
@@ -127,8 +127,12 @@ start_dummy_key_server() {
 
 start_dummy_key_server
 trap stop_server EXIT
-expect_body "coach: configured dummy key reaches the provider boundary and falls back safely (never a fatal, never the setup answer)" 200 '"mode":"fallback"' \
+expect_body "coach: configured key reaches the provider boundary offline and answers via validated ids (mode ai)" 200 '"mode":"ai"' \
   -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
+expect_body "coach: offline fake renders the requested position's own facts (never a stale template)" 200 'White to move.' \
+  -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
+expect_body "coach: engine-line context renders its advisory move through the validated id" 200 'One possible move to consider is' \
+  -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/lesson-with-engine-metadata.json" "$BASE/api/coach.php"
 stop_server
 trap - EXIT
 
