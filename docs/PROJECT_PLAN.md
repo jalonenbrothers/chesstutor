@@ -1,6 +1,6 @@
 # AI Chess Tutor — Product and Implementation Plan
 
-**Status:** M0–M3 delivered — playable board (M0), robust board UX with replay, import/export and hardening (M1 + M1.5), a data-driven beginner chapter of five lessons with graduated hints (M2, with the M2.5 review pass applied) and verified browser analysis via a Stockfish Web Worker (M3). Next: M4 AI explanation orchestration.  
+**Status:** M0–M3 delivered — playable board (M0), robust board UX with replay, import/export and hardening (M1 + M1.5), a data-driven beginner chapter of five lessons with graduated hints (M2, with the M2.5 review pass applied), verified browser analysis via a Stockfish Web Worker (M3), and the M4.0 teaching-context contract plus the M4.1 PHP tutor service boundary (with its M4.1.1 corrective pass). Next: M4.2 — wiring the validated coach transport into the app with Explain and Hint actions, behind a review gate.  
 **Scope:** beginners, especially children, but approachable for adults.  
 **Constraints:** PHP/MySQL (LAMP), vanilla JS and CSS, libraries allowed, minimal dependencies, OOP where useful, DRY, tests first, short independently verifiable milestones.
 
@@ -258,9 +258,16 @@ Each milestone is intended as a small PR: tests and documentation, implementatio
 
 **M3.5 corrective pass (delivered):** request-ownership fix for the analysis controller (per-request ids + AbortController identity + revision/FEN/mode guard; owner-only finally; single `invalidateAnalysis()` clears results, notes and analysis-owned arrows on move/undo/reset/load/import/mode change); exactly-scoped tactical copy (no "free piece", no "wins material", colour-neutral prompts; `danger` arrow type defined); UCI parser dust-guards with contiguous PV parsing, strict FEN binding, wedged-worker restart on missing stop-acknowledgement and abort-listener cleanup; typed `TutorProviderException` with allowlisted client messages and full offline mocked PHP test coverage.
 
-### M4 — Real AI teaching orchestration (planned; starts with the M4.0/M4.1 handoff steps)
+### M4 — Real AI teaching orchestration (in progress: M4.0 + M4.1 + M4.1.1 delivered; M4.2 not begun)
 
-**Build:** PHP TutorService with OpenRouter model config, structured output and schema checks, compact state/fact input, 3 coaching levels, Socratic vs direct explanations, errors/timeouts, strict spending limits, coaching cache. **Tests:** mock model JSON correct/invalid, hallucinated move/square rejection, stale response rejection, outage fallback, red-team child-data prompts. **Exit:** model never controls legal moves and bad outputs produce safe, helpful fallbacks.
+**Goal:** model never controls legal moves; bad outputs produce safe, helpful fallbacks; every milestone passes an architecture review before the next begins.
+
+- **`M4.0` (delivered)** — versioned teaching-context contract: `public/js/tutor/TeachingContext.js` builds a deterministic, data-only record (context id binding FEN/revision/mode/lesson/intent/question, bounded facts from chess.js-verified `PositionFacts`, advisory engine moves labelled as advisory, optional bounded engine provenance metadata). Gate: version mismatch rejection, exact FEN/revision binding, illegal/unknown move references rejected, lesson policy precedes engine suggestions, unit fixtures for ordinary positions/mate-in-one/checks/promotions/no-engine fallback.
+- **`M4.1` (delivered)** — PHP service boundary: `src/Tutor/TutorService` orchestrates `TutorContextValidator` (strict versioned schema and limits; client claims are explicitly *client-reported*, never server-verified chess truth), `TutorPrompt` (fixed system rules, chess state as untrusted data, narrow id-only reply schema, deterministic authored fallback), `TutorReplyValidator` (schema + exact context binding + allowlisted id references + duplicate-id rejection), `TutorProvider` interface with `OpenRouterProvider` (injectable transport, typed `TutorProviderException` with pre-approved client messages). Development-gated `/api/coach.php` (POST only, 8 KiB cap, generic 403/405/4xx/5xx JSON on every error path) plus the browser `CoachClient` transport (current-state freshness by revision/FEN/mode/lesson, AbortSignal, exact context-id/schema echo required). Legacy `/api/tutor.php` untouched. Mock-provider PHP tests; no live model calls in any test.
+- **`M4.1.1` corrective pass (delivered)** — fixed a fatal call to the private `AppConfig::aiDisabled()` from `/api/coach.php`, accepted the browser's `engine` metadata in the server schema, made the strict model schema require the enum-bound `context_id` (so a schema-conforming reply can actually pass validation), corrected `CoachClient` freshness (snake_case lesson id vs camelCase property), unified the Unicode character+byte question policy between browser and PHP without an mbstring dependency, relabelled prompt facts `client_reported_facts`, added duplicate-id reply rejection, and added a shared executable cross-language fixture contract (`scripts/generate-context-fixture.mjs` → `tests/fixtures/coach-context/`, consumed by Node drift tests, PHP validation tests and the live-endpoint smoke suite) plus Docker-image CI validation of the PHP suite and smoke.
+- **`M4.2` → not begun:** app integration of the coached transport (Explain this position / Give me a hint), three-level hint progression, stale/abort guards across all board transitions, editorial chess fixtures, provider 429/503/timeout/bad-JSON fallback matrix, then M4.3 public-call governance before any billable public deployment. `APP_ENV=development` is not authentication; there is still no rate limiting, budget cap or session layer on either AI endpoint.
+
+**Remaining M4 exit gates:** model output never mutates chess state; every client-visible message is authored or id-rendered text; full automated and Docker verification green; architecture review after each sub-milestone.
 
 ### M5 — Course progression and local profiles
 
@@ -300,8 +307,8 @@ Each deliverable should include: changed-file list, test output, browser smoke s
 
 ## 11. Immediate decisions / backlog priorities
 
-**Done:** M0 board skeleton, M1 board UX, M1.5 stabilisation, M2 + M2.5 lesson chapter, M3 verified analysis — all under CI with green automated suites.
+**Done:** M0 board skeleton, M1 board UX, M1.5 stabilisation, M2 + M2.5 lesson chapter, M3 verified analysis (with M3.5), M4.0 teaching-context contract, M4.1 PHP tutor service boundary (with the M4.1.1 corrective pass) — all under CI with green automated suites.
 
-**Next:** M4 — AI explanation orchestration on top of the M3 facts: the LLM paraphrases deterministic, verified facts, never invents them, with strict output validation. No AI grading of student moves before then.
+**Next:** M4.2 — integrate the validated coach transport in the app: two initial actions (Explain this position, Give me a hint) that paraphrase deterministic, verified facts under strict output validation. No AI grading of student moves and no conversational features before that review gate.
 
 **Not yet:** multiplayer, rating/Elo matchmaking, leaderboards, complex opening book, cloud analysis clusters, model fine-tuning, automated lesson content publication, real-time speech, highly detailed 3D environments. These offer little value until the core teaching loop is demonstrated.
