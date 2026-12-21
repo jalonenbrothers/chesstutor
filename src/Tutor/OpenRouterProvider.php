@@ -12,6 +12,11 @@ require_once __DIR__ . '/TutorProviderException.php';
  */
 final class OpenRouterProvider implements TutorProvider
 {
+    /** Visible structured reply budget; must exceed the reasoning cap below. */
+    public const MAX_OUTPUT_TOKENS = 768;
+    /** Hard cap on thinking tokens so they can never starve the reply. */
+    public const MAX_REASONING_TOKENS = 384;
+
     private readonly mixed $transport;
 
     public function __construct(
@@ -61,7 +66,13 @@ final class OpenRouterProvider implements TutorProvider
             'model' => $this->model,
             'stream' => false,
             'temperature' => 0.4,
-            'max_tokens' => 320,
+            // Hybrid reasoning models spend the output budget thinking before
+            // the JSON (reasoning tokens count against max_tokens), which
+            // truncated structured replies mid-string. Cap the thinking
+            // explicitly and keep the total budget well above the cap so the
+            // visible reply is never starved.
+            'max_tokens' => self::MAX_OUTPUT_TOKENS,
+            'reasoning' => ['max_tokens' => self::MAX_REASONING_TOKENS],
             'response_format' => ['type' => 'json_schema', 'json_schema' => [
                 'name' => 'tutor_reply',
                 'strict' => true,
@@ -120,11 +131,14 @@ final class OpenRouterProvider implements TutorProvider
             throw new TutorProviderException(TutorProviderException::CODE_BAD_RESPONSE, 502, 'Malformed provider JSON.');
         }
         $content = $decoded['choices'][0]['message']['content'] ?? null;
+        $finishReason = $decoded['choices'][0]['finish_reason'] ?? null;
         if (!is_string($content) || $content === '') {
             throw new TutorProviderException(
                 TutorProviderException::CODE_BAD_RESPONSE,
                 502,
-                'Provider response without message content.'
+                $finishReason === 'length'
+                    ? 'Reasoning consumed the output budget before the reply (finish_reason=length).'
+                    : 'Provider response without message content.'
             );
         }
         try {
@@ -133,7 +147,8 @@ final class OpenRouterProvider implements TutorProvider
             throw new TutorProviderException(
                 TutorProviderException::CODE_BAD_RESPONSE,
                 502,
-                'Structured reply content was not valid JSON: ' . substr($content, 0, 500)
+                ($finishReason === 'length' ? 'Structured reply truncated by the token limit (finish_reason=length): '
+                    : 'Structured reply content was not valid JSON: ') . substr($content, 0, 500)
             );
         }
     }

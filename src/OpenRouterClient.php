@@ -29,7 +29,15 @@ final class OpenRouterClient
     public const DEFAULT_TIMEOUT_SECONDS = 55;
     private const MAX_TIMEOUT_SECONDS = 120;
     private const MIN_TIMEOUT_SECONDS = 5;
+    /** Visible-answer budget, kept from the M3 review. */
     private const MAX_TOKENS = 320;
+    /**
+     * Hybrid reasoning models spend the output budget thinking before the
+     * visible text (reasoning tokens count against max_tokens), which starved
+     * answers to empty content. Cap thinking explicitly and keep the total
+     * budget above the cap plus the visible answer.
+     */
+    private const MAX_REASONING_TOKENS = 288;
     private const SYSTEM_PROMPT = "You are Pip, a friendly chess tutor for beginners, including children. "
         . "Be concise (2-4 sentences), encouraging, concrete and kind. Do not request personal details. "
         . "Do not claim to have computed the best move, detected a blunder or proved a tactic: "
@@ -136,11 +144,14 @@ final class OpenRouterClient
             );
         }
         $message = $decoded['choices'][0]['message']['content'] ?? null;
+        $finishReason = $decoded['choices'][0]['finish_reason'] ?? null;
         if (!is_string($message) || trim($message) === '' ) {
             throw new TutorProviderException(
                 TutorProviderException::CODE_BAD_RESPONSE,
                 502,
-                'Provider JSON without usable content: ' . substr($response->body, 0, 500)
+                $finishReason === 'length'
+                    ? 'Reasoning consumed the output budget before the answer (finish_reason=length).'
+                    : 'Provider JSON without usable content: ' . substr($response->body, 0, 500)
             );
         }
         preg_match('/^.{0,1200}/us', $message, $matches);
@@ -162,7 +173,8 @@ final class OpenRouterClient
             'model' => $this->model,
             'stream' => false,
             'temperature' => 0.35,
-            'max_tokens' => self::MAX_TOKENS,
+            'max_tokens' => self::MAX_TOKENS + self::MAX_REASONING_TOKENS,
+            'reasoning' => ['max_tokens' => self::MAX_REASONING_TOKENS],
             'messages' => [
                 ['role' => 'system', 'content' => self::SYSTEM_PROMPT],
                 [

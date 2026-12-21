@@ -138,3 +138,61 @@ t('internal exception text never leaks through any client code path', function (
     check((new TutorProviderException('made_up_code', 500))->clientMessage() === $generic,
         'unknown codes fall back to the generic message');
 });
+
+t('hybrid reasoning models get an explicit thinking cap and a budget above it (P0 regression)', function () {
+    $seen = [];
+    $client = clientWith(function (string $url, string $body) use (&$seen): TutorHttpResult {
+        $seen = json_decode($body, true);
+        return new TutorHttpResult(true, 200, okBody('Short useful reply.'));
+    });
+    $client->explain(FEN, 'e4', 'hi');
+    check(($seen['reasoning']['max_tokens'] ?? null) === 288, 'reasoning thinking is capped');
+    check($seen['max_tokens'] >= 608, 'total output budget must exceed the reasoning cap plus visible answer');
+
+    require_once __DIR__ . '/../src/Tutor/OpenRouterProvider.php';
+    require_once __DIR__ . '/../src/Tutor/TutorProvider.php';
+    $providerSeen = [];
+    $provider = new OpenRouterProvider('test-key', 'test/model', 55, function (string $url, string $body) use (&$providerSeen): TutorHttpResult {
+        $providerSeen = json_decode($body, true);
+        $reply = json_encode([
+            'schema_version' => 1, 'context_id' => 'ctx-1-2a3b4c5d', 'style' => 'direct',
+            'selected_fact_ids' => [], 'suggested_move_ids' => [],
+            'question_id' => '', 'next_action' => 'keep_exploring'
+        ]);
+        return new TutorHttpResult(true, 200, json_encode(['choices' => [['message' => ['content' => $reply]]]]));
+    });
+    $provider->complete([['role' => 'user', 'content' => 'x']], ['type' => 'object']);
+    check(($providerSeen['reasoning']['max_tokens'] ?? null) === 384, 'provider thinking is capped');
+    check($providerSeen['max_tokens'] >= 768, 'provider output budget exceeds the reasoning cap');
+});
+
+t('reasoning that starves the visible answer is reported as truncation, not silently accepted', function () {
+    // finish_reason "length" with no content: the model spent the whole
+    // output budget thinking (docs: reasoning tokens count against max_tokens).
+    $starved = new TutorHttpResult(true, 200, json_encode([
+        'choices' => [['message' => ['content' => ''], 'finish_reason' => 'length']],
+        'usage' => ['completion_tokens_details' => ['reasoning_tokens' => 320]]
+    ]));
+    $client = clientWith(fn(): TutorHttpResult => $starved);
+    try {
+        $client->explain(FEN, 'e4', 'hi');
+        check(false, 'a starved reply must throw');
+    } catch (TutorProviderException $e) {
+        check($e->errorCode === TutorProviderException::CODE_BAD_RESPONSE, 'starved reply is a bad response');
+        check(str_contains($e->getMessage(), 'finish_reason'), 'server log explains the actual cause');
+    }
+
+    require_once __DIR__ . '/../src/Tutor/OpenRouterProvider.php';
+    require_once __DIR__ . '/../src/Tutor/TutorProvider.php';
+    $cut = new TutorHttpResult(true, 200, json_encode([
+        'choices' => [['message' => ['content' => '{"schema_version":1,"style":'], 'finish_reason' => 'length']]
+    ]));
+    $provider = new OpenRouterProvider('test-key', 'test/model', 55, fn(): TutorHttpResult => $cut);
+    try {
+        $provider->complete([['role' => 'user', 'content' => 'x']], ['type' => 'object']);
+        check(false, 'a truncated reply must throw');
+    } catch (TutorProviderException $e) {
+        check($e->errorCode === TutorProviderException::CODE_BAD_RESPONSE, 'truncated reply is a bad response');
+        check(str_contains($e->getMessage(), 'finish_reason'), 'server log names the truncation signal');
+    }
+});
