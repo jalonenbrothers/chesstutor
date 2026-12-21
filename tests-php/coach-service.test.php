@@ -189,6 +189,54 @@ t('model answers repeating the same id are rejected and fall back (P2-H)', funct
         'duplicated move ids must not render twice');
 });
 
+t('a schema-valid but empty model reply renders authored content, not a bare preamble (P2)', function () {
+    $empty = serviceWith(fn(): array => [
+        'schema_version' => 1, 'context_id' => 'ctx-7-1a2b3c4d', 'style' => 'socratic',
+        'selected_fact_ids' => [], 'suggested_move_ids' => [],
+        'question_id' => '', 'next_action' => 'setup_again'
+    ]);
+    $result = $empty->coach(SAMPLE_CONTEXT);
+    check($result['mode'] === 'ai', 'schema-valid emptiness is still an ai reply');
+    check(str_contains($result['message'], 'White to move.'),
+        'empty selections degrade to the authored fallback content');
+    check($result['message'] !== 'Here is what the position tells us.',
+        'never a lone greeting preamble');
+});
+
+t('finished games never ask for the next move or unrelated questions (P2)', function () {
+    $checkmate = [
+        'schema_version' => 1,
+        'context_id' => 'ctx-2-0d5a2f0f',
+        'fen' => 'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5Q2/PPPP1PPP/RNB1K1NR w KQkq - 0 1',
+        'mode' => 'practice',
+        'lesson_id' => null,
+        'level' => 'beginner',
+        'intent' => 'explain',
+        'question' => 'What just happened?',
+        'facts' => [
+            ['id' => 'f1', 'kind' => 'side_to_move', 'text' => 'White to move.', 'source' => 'chessjs', 'confidence' => 'exact'],
+            ['id' => 'f2', 'kind' => 'checkmate', 'text' => 'The position is checkmate; the game is over.', 'source' => 'chessjs', 'confidence' => 'exact']
+        ],
+        'advisory_moves' => [],
+        'engine' => null
+    ];
+    foreach ([
+        'fallback' => serviceWith(fn(): never => throw new TutorProviderException(TutorProviderException::CODE_TIMEOUT, 504, 'x')),
+        'model emptiness' => serviceWith(fn(): array => [
+            'schema_version' => 1, 'context_id' => 'ctx-2-0d5a2f0f', 'style' => 'direct',
+            'selected_fact_ids' => [], 'suggested_move_ids' => [],
+            'question_id' => '', 'next_action' => 'keep_exploring'
+        ])
+    ] as $label => $service) {
+        $message = $service->coach($checkmate)['message'];
+        check(stripos($message, 'game is over') !== false || stripos($message, 'the game is over') !== false,
+            "{$label}: game-over guidance present");
+        check(!str_contains($message, 'Can you spot any threats'),
+            "{$label}: no spot-threats question after checkmate");
+        check(!str_contains($message, 'centre'), "{$label}: no unrelated centre question");
+    }
+});
+
 t('no credentials ever appear in replies, messages or errors', function () {
     require_once __DIR__ . '/../src/Tutor/OpenRouterProvider.php';
     $key = 'sk-or-v1-SECRETSECRETSECRETSECRET';

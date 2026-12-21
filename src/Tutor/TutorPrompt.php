@@ -84,6 +84,9 @@ final class TutorPrompt
         ];
     }
 
+    /** Fact kinds after which the game is over and next-move coaching is wrong. */
+    private const TERMINAL_FACT_KINDS = ['checkmate', 'stalemate', 'insufficient_material', 'draw'];
+
     /** Deterministic offline reply: authored templates, zero model output. */
     public static function fallbackMessage(array $context): string
     {
@@ -93,6 +96,14 @@ final class TutorPrompt
         }
         if ($parts === []) {
             $parts[] = 'Look at the position and pick your next move — checks and captures first.';
+        }
+        // A finished game must not be coached towards making another move,
+        // nor asked irrelevant questions about development or the centre.
+        foreach ($context['facts'] ?? [] as $fact) {
+            if (in_array($fact['kind'] ?? '', self::TERMINAL_FACT_KINDS, true)) {
+                $parts[] = 'The game has finished — set up a new board to keep practising.';
+                return implode(' ', $parts);
+            }
         }
         $question = self::QUESTION_BANK['spot_threats'];
         if (!empty($context['advisory_moves'])) {
@@ -133,8 +144,8 @@ final class TutorPrompt
         } elseif ($reply['next_action'] === 'look_for_threat') {
             $parts[] = 'Before moving, check what your opponent might be planning.';
         }
-        return count($parts) === 1 && $parts[0] === $student
-            ? implode(' ', array_merge([self::fallbackMessage($context)]))
-            : implode(' ', array_merge([$student], $parts));
+        // A schema-valid reply that selected nothing substantive renders the
+        // authored fallback content — never a bare greeting preamble.
+        return $parts === [] ? self::fallbackMessage($context) : implode(' ', array_merge([$student], $parts));
     }
 }
