@@ -121,10 +121,18 @@ test('intents stay inside the closed enum', () => {
   }
 });
 
-test('question limits share the character+byte policy with PHP', () => {
+test('question limits share the code-point+byte policy with PHP (P2)', () => {
   assert.equal(buildTeachingContext({ ...baseInput(), question: 'ä'.repeat(200) }).ok, true,
     '200 code points always fit (400 bytes <= the 600-byte cap)');
-  assert.equal(buildTeachingContext({ ...baseInput(), question: 'ä'.repeat(201) }).ok, false);
-  assert.equal(buildTeachingContext({ ...baseInput(), question: '🐎'.repeat(101) }).ok, false,
-    '202 UTF-16 units are over the browser bound even at 404 bytes');
+  assert.equal(buildTeachingContext({ ...baseInput(), question: 'ä'.repeat(201) }).ok, false,
+    '201 code points are over the cap');
+  assert.equal(buildTeachingContext({ ...baseInput(), question: '🐎'.repeat(100) }).ok, true,
+    '100 astral code points fit (400 bytes)');
+  assert.equal(buildTeachingContext({ ...baseInput(), question: '🐎'.repeat(150) }).ok, true,
+    '150 astral code points fit exactly the 600-byte cap');
+  assert.equal(buildTeachingContext({ ...baseInput(), question: '🐎'.repeat(151) }).ok, false,
+    '151 astral code points exceed the 600-byte cap');
+  assert.equal(buildTeachingContext({ ...baseInput(),
+    question: `${'ม'.repeat(100)}${'a'.repeat(100)}` }).ok, true,
+    '200 mixed-script code points at 400 bytes fit');
 });

@@ -74,7 +74,8 @@ t('question length parity: one character+byte policy shared with the browser', f
     $accept = [
         'latin accents at 110 chars' => str_repeat('ä', 110),        // 110 chars, 220 bytes
         'astral chars at 150x4 bytes' => str_repeat('🐎', 150),      // 150 chars, 600 bytes
-        'mixed scripts' => 'tårn หมากรุก + �curso',
+        'astral chars at 100 code points' => str_repeat('🐎', 100),  // 100 chars, 400 bytes
+        'mixed scripts at 200 code points' => str_repeat('ม', 100) . str_repeat('a', 100),
     ];
     foreach ($accept as $label => $question) {
         TutorContextValidator::validate(array_merge($base, ['question' => $question]));
@@ -90,6 +91,14 @@ t('question length parity: one character+byte policy shared with the browser', f
         } catch (TutorProviderException $e) {
             check($e->errorCode === 'context_question', "{$label}: {$e->errorCode}");
         }
+    }
+    // Genuinely invalid UTF-8 can never pass the JSON boundary: without
+    // mbstring's silent tolerance, json_decode fails closed.
+    try {
+        json_decode("\"\xC3\x28\"", true, 16, JSON_THROW_ON_ERROR);
+        check(false, 'expected malformed UTF-8 to fail json_decode');
+    } catch (JsonException) {
+        // expected: the endpoint returns a plain 400 for this body
     }
 });
 
