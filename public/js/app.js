@@ -9,6 +9,8 @@ import { EngineWorkerClient } from './analysis/EngineWorkerClient.js';
 import { AnalysisService } from './analysis/AnalysisService.js';
 import { positionFacts } from './analysis/PositionFacts.js';
 import { teachingFeedback } from './analysis/TeachingFeedback.js';
+import { CoachClient } from './tutor/CoachClient.js';
+import { CoachController } from './tutor/CoachController.js';
 
 const $ = id => document.getElementById(id);
 const session = new GameSession();
@@ -108,6 +110,7 @@ function rebuildTimeline() {
 
 function enterReview(ply) {
   if (!timeline) return;
+  coachInvalidate(); // pending coach replies never paint over a reviewed frame
   cursor.go(ply);
   board.cancelPendingInput();
   board.setLegalTargets([]);
@@ -310,8 +313,9 @@ function refreshInputs() {
 }
 
 session.subscribe(({ source }) => {
-  // Every committed change invalidates superseded tutor replies/promotions.
+  // Every committed change invalidates superseded tutor replies/promotions…
   generation += 1;
+  coachInvalidate(); // …and their coach requests: a move can never be answered late
   // ...and any in-flight or completed engine analysis: its result,
   // note and board arrows belong to the position that has just changed.
   if (source === 'human' || source === 'api' || source === 'undo') invalidateAnalysis();
@@ -382,6 +386,26 @@ function render() {
   $('analyze-position').textContent = analysis.active ? 'Stop analysis ◼' : 'Analyze position ✧';
   $('analysis-note').hidden = mode !== 'practice' || !analysis.lastNote;
   $('analysis-note').textContent = analysis.lastNote ?? '';
+  // M4.2 contextual coach actions: explicit, user-triggered, and gated the
+  // same way as input — never during reviews, finished games, guided demos.
+  const coachable = !session.state().gameOver && !cursor.isReviewing
+    && (mode === 'practice'
+      || (mode === 'lesson' && course.activeId === runner.lesson?.id
+        && runner.status !== LESSON_STATUS.COMPLETED));
+  const coachBusy = coach.busy;
+  $('coach-explain').hidden = !coachable;
+  $('coach-hint').hidden = !coachable;
+  // Busy stays clickable on purpose: a fresh request cleanly supersedes the
+  // pending one instead of queueing paid calls.
+  $('coach-explain').textContent = coachBusy ? 'Coach Pip is thinking…' : 'Explain this position ✧';
+  $('coach-hint').textContent = coachBusy ? 'Coach Pip is thinking…' : 'Give me a hint ✧';
+  if (coachSource === null) {
+    $('coach-source').hidden = true;
+    $('coach-source').textContent = '';
+  } else {
+    $('coach-source').hidden = false;
+    $('coach-source').textContent = coachSource;
+  }
   renderMoves(state);
   updateHintButtons();
   renderChapter();
@@ -497,6 +521,7 @@ function renderChapter() {
 
 function startMode(next) {
   generation += 1; // supersede all delayed tutor/AI work at once
+  coachInvalidate();
   automatedReply = false;
   teardownAnalysis(); // leaving any mode stops engine work entirely
   mode = next;
@@ -538,6 +563,7 @@ function cancelLessonState() {
  */
 async function startLesson(id) {
   const token = ++generation;
+  coachInvalidate();
   let lessonData;
   try {
     lessonData = await repository.loadLesson(id);
@@ -552,6 +578,7 @@ async function startLesson(id) {
   try {
     generation += 1;
     automatedReply = false;
+    coachInvalidate();
     teardownAnalysis();
     cancelPromotionDialog();
     dismissHintQuietly();
@@ -585,6 +612,7 @@ function restartLesson() {
   try {
     generation += 1;
     automatedReply = false;
+    coachInvalidate();
     teardownAnalysis();
     cancelPromotionDialog();
     dismissHintQuietly();
@@ -635,6 +663,7 @@ $('demo-next').addEventListener('click', () => {
 $('demo-back').addEventListener('click', () => {
   if (mode !== 'demo' || demoIndex === 0) return;
   generation += 1; // supersede any delayed tutor work
+  coachInvalidate();
   dismissHintQuietly();
   const undone = session.undo();
   if (undone) {
@@ -671,7 +700,7 @@ $('show-legal-toggle').addEventListener('change', e => {
  * switch) and also retires result/note and analysis-owned arrows.
  */
 const analysis = { seq: 0, service: null, controller: null, active: false, unavailable: false,
-  lastResult: null, lastNote: '', ownsHint: false };
+  lastResult: null, lastVerified: null, lastNote: '', ownsHint: false };
 
 function engineSupported() {
   return typeof self !== 'undefined' && typeof self.Worker === 'function' && typeof WebAssembly === 'object';
@@ -683,6 +712,7 @@ function invalidateAnalysis({ message = null } = {}) {
   analysis.controller = null;
   analysis.active = false;
   analysis.lastResult = null;
+  analysis.lastVerified = null;
   analysis.lastNote = '';
   if (analysis.ownsHint) {
     board.clearHint();
@@ -747,6 +777,9 @@ async function analysePosition() {
     }
     analysis.lastNote = `${result.engineVersion ?? 'Stockfish'} · depth ${result.depth ?? '?'} · ${result.elapsedMs ?? '?'} ms — advisory only, never engine-proven teaching`;
     analysis.lastResult = analysisSummary(result, freshFacts);
+    // The full verified result (with PV lines) may coach practice requests —
+    // strictly bound to this FEN by the context builder.
+    analysis.lastVerified = result.ok ? result : null;
   } catch (error) {
     if (!owned()) return; // a stale failure may never overwrite the new owner
     analysis.unavailable = true;
@@ -783,6 +816,70 @@ function analysisSummary(result, facts) {
 
 $('analyze-position').addEventListener('click', () => { void analysePosition(); });
 
+/* --------------------------- M4.2 Coach Pip --------------------------- */
+
+/**
+ * Contextual Coach Pip (M4.2): two explicit, user-triggered actions wired to
+ * the validated M4.1 contract. Explain = a full readout of the current
+ * position; Hint = an authored first, escalating practice ladder (lesson
+ * hints stay 100% authored via the M2 runner — never a network call).
+ * CoachController owns the request lifecycle; this app supplies the LIVE
+ * board state as the freshness gate. Model output is rendered as text only
+ * and can never touch GameSession or invent arrows.
+ */
+let coachSource = null;
+
+const coach = new CoachController({
+  client: new CoachClient(),
+  getCurrentState: () => ({
+    revision: generation,
+    fen: session.state().fen,
+    mode,
+    lessonId: mode === 'lesson' && course.activeId === runner.lesson?.id ? course.activeId : null
+  }),
+  /** Latest verified engine analysis, only when it matches the live FEN. */
+  getAnalysis: () => mode === 'practice' && analysis.lastVerified?.fen === session.state().fen
+    ? analysis.lastVerified
+    : null,
+  getQuestion: () => $('question').value.trim(),
+  onMessage: text => { coachText = text; render(); },
+  onSource: label => { coachSource = label; render(); },
+  onBusy: () => render(),
+  onHint: level => showCoachHintAnnotations(level)
+});
+
+/** Level-2 hint annotations: source-backed squares straight from chess.js
+ * facts (checking destinations, unanswered-capture targets) — authored,
+ * never model output, and never the engine's best move. */
+function showCoachHintAnnotations(level) {
+  if (level < 2 || cursor.isReviewing || mode !== 'practice' || session.state().gameOver) return;
+  const facts = positionFacts(session.state().fen);
+  if (!facts.legal) return;
+  const squares = new Set();
+  for (const record of facts.checkingMoves) squares.add(record.to);
+  for (const record of facts.unansweredCaptures ?? []) squares.add(record.to);
+  if (squares.size === 0) return;
+  board.clearHint();
+  board.showHint({ squares: [...squares], arrows: [] });
+  hintActive = true;
+  render();
+}
+
+function coachInvalidate() {
+  coach.invalidate();
+}
+
+$('coach-explain').addEventListener('click', () => {
+  tutorAbort?.abort(); // the coach area has one on-screen voice at a time
+  if (mode === 'practice' || mode === 'lesson') void coach.explain();
+});
+
+$('coach-hint').addEventListener('click', () => {
+  tutorAbort?.abort();
+  if (mode === 'lesson') { showLessonHint(); return; } // authored M2 ladder, zero network
+  if (mode === 'practice') void coach.hint();
+});
+
 /* ------------------------- review navigation -------------------------- */
 
 $('review-first').addEventListener('click', () => enterReview(cursor.first()));
@@ -811,6 +908,7 @@ function importPgn(pgn) {
     }
     generation += 1; // supersede any delayed tutor/AI reply for the old game
     automatedReply = false;
+    coachInvalidate();
     teardownAnalysis();
     cancelPromotionDialog();
     dismissHintQuietly();
@@ -897,13 +995,14 @@ let tutorAbort = null;
 $('ask-tutor').addEventListener('click', async () => {
   const button = $('ask-tutor');
   button.disabled = true;
+  coachInvalidate(); // one on-screen coach voice: the legacy request takes over
   const token = ++tutorRequestSeq;
   const revision = generation; // must be unchanged when a reply arrives
   tutorAbort?.abort(); // cancel superseded network work itself
   const controller = new AbortController();
   tutorAbort = controller;
   coachText = 'Asking the tutor…'; render();
-  const stillCurrent = () => tutorAbort === controller && revision === generation;
+  const stillCurrent = () => tutorAbort === controller && revision === generation && !controller.signal.aborted;
   try {
     const state = session.state();
     const response = await fetch('/api/tutor.php', {

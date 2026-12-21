@@ -1,0 +1,199 @@
+import { test, expect } from '@playwright/test';
+import { state, clickMove, typeMove } from './harness.mjs';
+
+/**
+ * M4.2 contextual Coach Pip: the two explicit actions, their staleness matrix
+ * across board transitions, hint graduation and answer-leak protection, and
+ * the invariant that model output never mutates game state.
+ */
+
+const COACH = '**/api/coach.php';
+
+/** Fulfil a coach route with a valid AI reply bound to the request's context. */
+async function fulfillAi(route, message = 'MOCK COACH AI REPLY') {
+  const body = route.request().postDataJSON();
+  const response = {
+    message,
+    mode: 'ai',
+    context_id: body.context.context_id,
+    schema_version: 1
+  };
+  await route.fulfill({ json: response });
+}
+
+async function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+test('Explain paints an AI-assisted answer and never changes the game', async ({ page }) => {
+  await page.goto('/');
+  const before = await state(page);
+  let requested = null;
+  await page.route(COACH, async route => {
+    requested = route.request().postDataJSON();
+    await fulfillAi(route);
+  });
+  await page.click('#coach-explain');
+  await expect(page.locator('#coach-message')).toContainText('MOCK COACH AI REPLY');
+  await expect(page.locator('#coach-source')).toContainText('AI-assisted explanation');
+  expect(requested.context.intent).toBe('explain');
+  expect(requested.context.mode).toBe('practice');
+  const after = await state(page);
+  expect(after.fen).toBe(before.fen);
+  expect(after.history).toEqual(before.history);
+  expect(after.pgn).toBe(before.pgn);
+});
+
+test('a delayed coach reply never paints after a move', async ({ page }) => {
+  await page.goto('/');
+  await page.route(COACH, async route => {
+    await delay(400);
+    await fulfillAi(route, 'STALE COACH REPLY');
+  });
+  await page.click('#coach-explain');
+  await expect(page.locator('#coach-message')).toContainText('Coach Pip is thinking');
+  await typeMove(page, 'e4');
+  await expect(page.locator('#coach-message')).toContainText('You played e4');
+  await delay(600); // let the stale reply land
+  await expect(page.locator('#coach-message')).not.toContainText('STALE COACH REPLY');
+  await expect(page.locator('#coach-explain')).toContainText('Explain this position');
+});
+
+test('undoing back to the same FEN does not resurrect the stale reply', async ({ page }) => {
+  await page.goto('/');
+  await typeMove(page, 'e4');
+  await page.route(COACH, async route => {
+    await delay(400);
+    await fulfillAi(route, 'STALE AFTER UNDO');
+  });
+  await page.click('#coach-explain');
+  await page.evaluate(() => window.chessTutor.undo());
+  await typeMove(page, 'e4'); // the identical FEN a naive check would accept
+  await delay(600);
+  await expect(page.locator('#coach-message')).not.toContainText('STALE AFTER UNDO');
+  await expect(page.locator('#coach-message')).toContainText('You played e4');
+});
+
+test('a mode switch mid-flight invalidates the coach reply', async ({ page }) => {
+  await page.goto('/');
+  await page.route(COACH, async route => {
+    await delay(400);
+    await fulfillAi(route, 'STALE AFTER MODE SWITCH');
+  });
+  await page.click('#coach-explain');
+  await page.selectOption('#mode', 'guided');
+  await delay(600);
+  await expect(page.locator('#coach-message')).not.toContainText('STALE AFTER MODE SWITCH');
+  // guided mode hides the coach actions entirely
+  await expect(page.locator('#coach-explain')).toBeHidden();
+});
+
+test('rapid Explain then Hint: only the newest request paints, buttons never stick', async ({ page }) => {
+  await page.goto('/');
+  const bodies = [];
+  await page.route(COACH, async (route, request) => {
+    // hint (second) answers immediately; explain (first) is slow
+    const body = route.request().postDataJSON();
+    bodies.push(body.context.intent);
+    if (body.context.intent === 'explain') await delay(450);
+    await fulfillAi(route, `REPLY FOR ${body.context.intent.toUpperCase()}`);
+  });
+  await page.click('#coach-explain');
+  await page.click('#coach-hint');
+  await expect(page.locator('#coach-message')).toContainText('REPLY FOR HINT');
+  await delay(700);
+  await expect(page.locator('#coach-message')).not.toContainText('REPLY FOR EXPLAIN');
+  await expect(page.locator('#coach-hint')).toContainText('Give me a hint');
+  expect(bodies.filter(i => i === 'hint')).toHaveLength(1);
+});
+
+test('early practice hints never leak the engine move in the request', async ({ page }) => {
+  await page.goto('/');
+  const seen = [];
+  await page.route(COACH, async route => {
+    const body = route.request().postDataJSON();
+    seen.push(body.context);
+    await fulfillAi(route);
+  });
+  await page.click('#coach-hint');
+  await page.click('#coach-hint');
+  await expect(seen.length).toBe(2);
+  for (const context of seen) {
+    expect(context.intent).toBe('hint');
+    expect(context.advisory_moves).toEqual([]);
+  }
+  // the ladder resets on a new position
+  await typeMove(page, 'e4');
+  await page.click('#coach-hint');
+  expect(seen.at(-1).advisory_moves).toEqual([]);
+});
+
+test('lesson hints stay authored: zero network calls', async ({ page }) => {
+  await page.goto('/');
+  let coachCalls = 0;
+  await page.route(COACH, async route => {
+    coachCalls += 1;
+    await fulfillAi(route);
+  });
+  await page.evaluate(() => window.chessTutor.setMode('lesson'));
+  await page.evaluate(() => window.chessTutor.startLesson('centre-pawn'));
+  await expect(page.locator('#lesson-title')).toContainText('Take', { timeout: 10000 });
+  await page.click('#coach-hint');
+  await expect(page.locator('#coach-message')).toContainText('Hint 1 of 3');
+  await page.click('#coach-hint');
+  await expect(page.locator('#coach-message')).toContainText('Hint 2 of 3');
+  expect(coachCalls).toBe(0, 'the M2 authored hint ladder never spends a network call');
+});
+
+test('lesson Explain carries the lesson id, never engine advice', async ({ page }) => {
+  await page.goto('/');
+  await page.route(COACH, async route => {
+    const body = route.request().postDataJSON();
+    await fulfillAi(route);
+  });
+  await page.evaluate(() => window.chessTutor.setMode('lesson'));
+  await page.evaluate(() => window.chessTutor.startLesson('centre-pawn'));
+  await expect(page.locator('#lesson-title')).toContainText('Take', { timeout: 10000 });
+  const [request] = await Promise.all([
+    page.waitForRequest(COACH),
+    page.click('#coach-explain')
+  ]);
+  const body = request.postDataJSON();
+  expect(body.context.lesson_id).toBe('centre-pawn');
+  expect(body.context.advisory_moves).toEqual([]);
+});
+
+test('an unreachable tutor renders the authored offline answer without holding the UI', async ({ page }) => {
+  await page.goto('/');
+  await page.route(COACH, async route => { await route.abort('failed'); });
+  await page.click('#coach-explain');
+  await expect(page.locator('#coach-message')).toContainText('offline right now');
+  await expect(page.locator('#coach-source')).toContainText('Tutor unavailable');
+  await expect(page.locator('#coach-explain')).toContainText('Explain this position');
+});
+
+test('coach actions never paint or fire while reviewing', async ({ page }) => {
+  await page.goto('/');
+  await clickMove(page, 'e2', 'e4');
+  await clickMove(page, 'e7', 'e5');
+  let coachCalls = 0;
+  await page.route(COACH, async route => {
+    coachCalls += 1;
+    await fulfillAi(route);
+  });
+  await page.click('#review-first'); // enter review at the starting position
+  await expect(page.locator('#coach-explain')).toBeHidden();
+  await expect(page.locator('#coach-hint')).toBeHidden();
+  expect(coachCalls).toBe(0);
+  await page.click('#review-latest'); // back live: the actions reappear
+  await expect(page.locator('#coach-explain')).toBeVisible();
+});
+
+test('a finished game hides the coach actions and offers no further advice', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => window.chessTutor.loadFen('4k3/8/4K3/8/8/8/8/7R w - - 0 1'));
+  await typeMove(page, 'Rh8#');
+  await expect(page.locator('#status')).toContainText('Checkmate');
+  await expect(page.locator('#coach-explain')).toBeHidden();
+  await expect(page.locator('#coach-hint')).toBeHidden();
+});

@@ -82,6 +82,11 @@
         <section class="card coach-card">
           <div class="coach-head"><span class="coach-avatar" aria-hidden="true">♘</span><div><span class="eyebrow">YOUR CHESS GUIDE</span><h3>Coach Pip</h3></div><span class="coach-status">● Here to help</span></div>
           <p id="coach-message" class="coach-message" aria-live="polite">Move a piece to explore the board.</p>
+          <p class="fine-print" id="coach-source" hidden></p>
+          <div class="coach-actions">
+            <button id="coach-explain" class="outline full" hidden>Explain this position ✧</button>
+            <button id="coach-hint" class="outline full" hidden>Give me a hint ✧</button>
+          </div>
           <div class="ask-area">
             <label class="field-label" for="question">Ask a question</label>
             <input id="question" type="text" maxlength="200" placeholder="What should I look for?" value="What beginner idea can I practise?">
