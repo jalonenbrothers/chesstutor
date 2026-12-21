@@ -6,11 +6,12 @@ const ACCEPTED_MODES = ['ai', 'fallback', 'setup'];
 /**
  * Browser-side adapter for the M4.1 coach endpoint. Strictly a transport:
  * it POSTs a validated TeachingContext and accepts a reply only when the
- * board is still at the exact position/mode/lesson the caller reports at
- * response time AND the server echoes the same context id and schema
- * version. No UI wiring yet — the review gate between M4.1 and M4.4
- * decides how Coach Pip uses it. The message is rendered by the server
- * from allowlisted text only, so displaying it via textContent stays safe.
+ * caller's getCurrentState() — evaluated AFTER the network and JSON awaits,
+ * not captured at call time — still reports the exact position/mode/lesson
+ * the request was made for, AND the server echoes the same context id and
+ * schema version. The deterministic FNV context id is a stale-detection
+ * hash, never authentication: live request ownership stays with the
+ * controller that supplied getCurrentState().
  */
 export class CoachClient {
   constructor({ endpoint = '/api/coach.php', fetchImpl = null } = {}) {
@@ -22,19 +23,21 @@ export class CoachClient {
   }
 
   /**
-   * Ask the coach for the given teaching context. The caller supplies the
-   * CURRENT board state at response time — freshness is judged against
-   * what the board is now, never inferred from the submitted context
-   * (P1-D). Resolves with { ok, message, mode, contextId } — ok:false with
+   * Ask the coach for the given teaching context. The caller supplies a
+   * getCurrentState() callback returning the LIVE board state
+   * {revision, fen, mode, lessonId}; it is evaluated before the request and
+   * again at response time, so a board that moved on mid-flight makes the
+   * reply stale. Resolves with {ok, message, mode, contextId} — ok:false with
    * a stable error code ('invalid-state', 'no-fetch', 'http-<status>',
    * 'stale', 'bad-payload', 'aborted', 'unreachable') otherwise. An
    * AbortSignal may cancel the request.
    */
-  async askCoach(context, { revision, fen, mode, lessonId = null, signal } = {}) {
+  async askCoach(context, { getCurrentState, signal } = {}) {
     if (!this.fetchImpl) return { ok: false, error: 'no-fetch' };
-    if (!Number.isInteger(revision) || revision < 0
-      || typeof fen !== 'string' || fen === ''
-      || typeof mode !== 'string' || mode === '') {
+    const validState = state => Number.isInteger(state?.revision) && state.revision >= 0
+      && typeof state?.fen === 'string' && state.fen !== ''
+      && typeof state?.mode === 'string' && state.mode !== '';
+    if (typeof getCurrentState !== 'function' || !validState(getCurrentState())) {
       return { ok: false, error: 'invalid-state' };
     }
     try {
@@ -45,14 +48,16 @@ export class CoachClient {
         signal
       });
       if (!response.ok) return { ok: false, error: 'http-' + response.status };
-
-      // The board may have moved on while the request was in flight: the
-      // reply is discarded before anything reaches the UI.
-      if (!matchesContext(context, { revision, fen, mode, lessonId })) {
+      const payload = await response.json();
+      // Judge freshness against the LIVE state at commit time — never against
+      // a snapshot taken when the request was created.
+      const live = getCurrentState();
+      if (!validState(live)) return { ok: false, error: 'stale' };
+      if (!matchesContext(context, {
+        revision: live.revision, fen: live.fen, mode: live.mode, lessonId: live.lessonId ?? null
+      })) {
         return { ok: false, error: 'stale' };
       }
-
-      const payload = await response.json();
       if (typeof payload.message !== 'string' || payload.message === ''
         || !ACCEPTED_MODES.includes(payload.mode)
         || payload.schema_version !== SCHEMA_VERSION
