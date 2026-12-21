@@ -34,10 +34,12 @@ final class OpenRouterClient
     /**
      * Hybrid reasoning models spend the output budget thinking before the
      * visible text (reasoning tokens count against max_tokens), which starved
-     * answers to empty content. Cap thinking explicitly and keep the total
-     * budget above the cap plus the visible answer.
+     * answers to empty content; router routes may also IGNORE the cap and
+     * think until the total budget is gone — observed live. So the total is
+     * generous headroom: max_tokens caps, it does not pad; well-behaved
+     * answers stop early and cost the same.
      */
-    private const MAX_REASONING_TOKENS = 288;
+    private const MAX_REASONING_TOKENS = 1024;
     private const SYSTEM_PROMPT = "You are Pip, a friendly chess tutor for beginners, including children. "
         . "Be concise (2-4 sentences), encouraging, concrete and kind. Do not request personal details. "
         . "Do not claim to have computed the best move, detected a blunder or proved a tactic: "

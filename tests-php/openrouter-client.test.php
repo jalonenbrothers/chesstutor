@@ -146,8 +146,8 @@ t('hybrid reasoning models get an explicit thinking cap and a budget above it (P
         return new TutorHttpResult(true, 200, okBody('Short useful reply.'));
     });
     $client->explain(FEN, 'e4', 'hi');
-    check(($seen['reasoning']['max_tokens'] ?? null) === 288, 'reasoning thinking is capped');
-    check($seen['max_tokens'] >= 608, 'total output budget must exceed the reasoning cap plus visible answer');
+    check(($seen['reasoning']['max_tokens'] ?? null) === 1024, 'reasoning thinking is capped');
+    check($seen['max_tokens'] >= 1344, 'total output budget must exceed the reasoning cap plus visible answer');
 
     require_once __DIR__ . '/../src/Tutor/OpenRouterProvider.php';
     require_once __DIR__ . '/../src/Tutor/TutorProvider.php';
@@ -162,8 +162,8 @@ t('hybrid reasoning models get an explicit thinking cap and a budget above it (P
         return new TutorHttpResult(true, 200, json_encode(['choices' => [['message' => ['content' => $reply]]]]));
     });
     $provider->complete([['role' => 'user', 'content' => 'x']], ['type' => 'object']);
-    check(($providerSeen['reasoning']['max_tokens'] ?? null) === 384, 'provider thinking is capped');
-    check($providerSeen['max_tokens'] >= 768, 'provider output budget exceeds the reasoning cap');
+    check(($providerSeen['reasoning']['max_tokens'] ?? null) === 1024, 'provider thinking is capped');
+    check($providerSeen['max_tokens'] >= 2048, 'provider output budget exceeds the reasoning cap');
 });
 
 t('reasoning that starves the visible answer is reported as truncation, not silently accepted', function () {

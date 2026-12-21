@@ -12,10 +12,17 @@ require_once __DIR__ . '/TutorProviderException.php';
  */
 final class OpenRouterProvider implements TutorProvider
 {
-    /** Visible structured reply budget; must exceed the reasoning cap below. */
-    public const MAX_OUTPUT_TOKENS = 768;
-    /** Hard cap on thinking tokens so they can never starve the reply. */
-    public const MAX_REASONING_TOKENS = 384;
+    /**
+     * Output budgets for hybrid reasoning models. Reasoning tokens count
+     * against the total, and router routes (Together, Wafer, …) may IGNORE
+     * reasoning.max_tokens and think until the whole budget is consumed —
+     * observed live on deepseek-flash. The total must therefore also be
+     * generous headroom; max_tokens is a cap, not a target, so well-behaved
+     * answers still stop early and cost the same.
+     */
+    public const MAX_OUTPUT_TOKENS = 2048;
+    /** Thinking cap for routes that honour reasoning.max_tokens. */
+    public const MAX_REASONING_TOKENS = 1024;
 
     private readonly mixed $transport;
 
