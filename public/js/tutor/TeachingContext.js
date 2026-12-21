@@ -45,7 +45,7 @@ const CONTROL_CHARS_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/;
  */
 export function buildTeachingContext({
   fen, mode, lessonId = null, level = 'beginner', intent = 'explain',
-  question = '', revision = 0, analysis = null, facts
+  question = '', revision = 0, analysis = null, hintLevel = 1, facts
 } = {}) {
   if (typeof fen !== 'string' || fen.length === 0 || fen.length > LIMITS.fen) {
     return { ok: false, error: 'invalid-fen' };
@@ -53,6 +53,9 @@ export function buildTeachingContext({
   try { void new Chess(fen); } catch { return { ok: false, error: 'invalid-fen' }; }
 
   if (!INTENTS.includes(intent)) return { ok: false, error: 'invalid-intent' };
+  if (!Number.isInteger(hintLevel) || hintLevel < 1 || hintLevel > 3) {
+    return { ok: false, error: 'invalid-hint-level' };
+  }
   if (typeof mode !== 'string' || mode === '') return { ok: false, error: 'invalid-mode' };
   if (lessonId !== null && (typeof lessonId !== 'string' || !LESSON_ID_RE.test(lessonId))) {
     return { ok: false, error: 'invalid-lesson' };
@@ -71,7 +74,17 @@ export function buildTeachingContext({
   const derived = facts ?? positionFacts(fen);
   const factRecords = deriveFactRecords(derived);
   if (factRecords.length > LIMITS.facts) return { ok: false, error: 'too-many-facts' };
-  const advisoryMoves = deriveAdvisoryMoves(analysis);
+  // Engine advice is bound to the exact requested position: an analysis for
+  // another FEN (or one without verified lines) is ignored wholesale. Early
+  // hint levels additionally drop advisory moves entirely — the SAN never
+  // reaches the model, the server fallback, or the wording, so a hint cannot
+  // leak the answer before the reveal level.
+  const usableAnalysis = analysis?.ok && analysis.fen === fen && Array.isArray(analysis.lines)
+    ? analysis
+    : null;
+  const advisoryMoves = usableAnalysis && (intent !== 'hint' || hintLevel >= 3)
+    ? deriveAdvisoryMoves(usableAnalysis)
+    : [];
 
   const contextId = `ctx-${revision.toString(36)}-${fnv1a(`${fen}\u0000${mode}\u0000${lessonId ?? ''}\u0000${intent}\u0000${question}`)}`;
 
@@ -88,8 +101,8 @@ export function buildTeachingContext({
       question,
       facts: factRecords,
       advisory_moves: advisoryMoves,
-      engine: analysis?.ok
-        ? { engine: analysis.engineVersion ?? null, depth: analysis.depth ?? null, elapsed_ms: analysis.elapsedMs ?? null }
+      engine: usableAnalysis
+        ? { engine: usableAnalysis.engineVersion ?? null, depth: usableAnalysis.depth ?? null, elapsed_ms: usableAnalysis.elapsedMs ?? null }
         : null
     }
   };

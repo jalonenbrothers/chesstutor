@@ -50,8 +50,20 @@ export function buildFixtureRequests() {
     lessonId: 'centre-pawn',
     level: 'beginner',
     intent: 'hint',
+    hintLevel: 3, // reveal-level lesson hint: the advisory move may ride along
     question: 'Where should my first pawn go?',
     revision: 3,
+    analysis: ANALYSIS
+  });
+  const hinted = buildTeachingContext({
+    fen: START,
+    mode: 'practice',
+    lessonId: null,
+    level: 'beginner',
+    intent: 'hint',
+    hintLevel: 1, // conceptual nudge: advisory moves filtered out
+    question: 'Am I missing anything obvious?',
+    revision: 2,
     analysis: ANALYSIS
   });
   const multilingual = buildTeachingContext({
@@ -69,7 +81,8 @@ export function buildFixtureRequests() {
   return [
     { name: 'practice-no-engine', request: { context: practice.context } },
     { name: 'lesson-with-engine-metadata', request: { context: lesson.context } },
-    { name: 'practice-multilingual', request: { context: multilingual.context } }
+    { name: 'practice-multilingual', request: { context: multilingual.context } },
+    { name: 'practice-hint-nudged', request: { context: hinted.context } }
   ];
 }
 

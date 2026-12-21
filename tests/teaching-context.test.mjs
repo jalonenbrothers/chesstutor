@@ -80,8 +80,7 @@ test('the mate move itself is never spoken in fact text', () => {
   }
 });
 
-test('advisory moves come from engine output only, capped and labelled', () => {
-  const offline = buildTeachingContext(baseInput());
+test('advisory moves come from engine output only, capped and labelled', () => {  const offline = buildTeachingContext(baseInput());
   assert.equal(offline.context.engine, null); // no engine required
   assert.deepEqual(offline.context.advisory_moves, []);
 
@@ -121,8 +120,7 @@ test('intents stay inside the closed enum', () => {
   }
 });
 
-test('question limits share the code-point+byte policy with PHP (P2)', () => {
-  assert.equal(buildTeachingContext({ ...baseInput(), question: 'ä'.repeat(200) }).ok, true,
+test('question limits share the code-point+byte policy with PHP (P2)', () => {  assert.equal(buildTeachingContext({ ...baseInput(), question: 'ä'.repeat(200) }).ok, true,
     '200 code points always fit (400 bytes <= the 600-byte cap)');
   assert.equal(buildTeachingContext({ ...baseInput(), question: 'ä'.repeat(201) }).ok, false,
     '201 code points are over the cap');
@@ -135,4 +133,56 @@ test('question limits share the code-point+byte policy with PHP (P2)', () => {
   assert.equal(buildTeachingContext({ ...baseInput(),
     question: `${'ม'.repeat(100)}${'a'.repeat(100)}` }).ok, true,
     '200 mixed-script code points at 400 bytes fit');
+});
+
+test('analysis from another FEN is ignored wholesale (P2)', () => {
+  const analysis = {
+    ok: true, fen: 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+    engineVersion: 'Stockfish', elapsedMs: 5, depth: 9,
+    lines: [{ pv: [{ uci: 'e7e5', san: 'e5' }] }]
+  };
+  const context = buildTeachingContext({ fen: START, mode: 'practice', question: 'q', analysis });
+  assert.equal(context.ok, true);
+  assert.equal(context.context.engine, null, 'provenance only for analysis of the requested FEN');
+  assert.deepEqual(context.context.advisory_moves, [], 'moves from a foreign FEN never ride along');
+});
+
+test('analysis without verified lines is ignored', () => {
+  const context = buildTeachingContext({
+    fen: START, mode: 'practice', question: 'q',
+    analysis: { ok: true, fen: START, engineVersion: 'x', depth: 9, elapsedMs: 1 }
+  });
+  assert.equal(context.ok, true);
+  assert.equal(context.context.engine, null);
+  assert.deepEqual(context.context.advisory_moves, []);
+});
+
+test('early hint levels never leak the engine move (P2)', () => {
+  const mateFen = '4k3/8/4K3/8/8/8/8/7R w - - 0 1';
+  const analysis = {
+    ok: true, fen: mateFen, engineVersion: 'MockFish', elapsedMs: 12, depth: 9,
+    lines: [{ pv: [{ uci: 'h1h8', san: 'Rh8#' }] }]
+  };
+  for (const hintLevel of [undefined, 1, 2]) {
+    const hint = buildTeachingContext({
+      fen: mateFen, mode: 'practice', intent: 'hint', hintLevel, question: 'help', analysis
+    });
+    assert.equal(hint.ok, true);
+    assert.deepEqual(hint.context.advisory_moves, [],
+      `hint level ${hintLevel ?? 'default'} must not carry the mate move to the model or fallback`);
+    assert.equal(hint.context.engine.engine, 'MockFish', 'engine provenance may still show');
+  }
+  const reveal = buildTeachingContext({
+    fen: mateFen, mode: 'practice', intent: 'hint', hintLevel: 3, question: 'help', analysis
+  });
+  assert.equal(reveal.context.advisory_moves.length, 1, 'the reveal level may carry the move');
+  assert.equal(reveal.context.advisory_moves[0].san, 'Rh8#');
+
+  // explain intent is a full-position readout, not a hint ladder
+  const explain = buildTeachingContext({ fen: mateFen, mode: 'practice', question: 'q', analysis });
+  assert.equal(explain.context.advisory_moves.length, 1);
+
+  assert.equal(buildTeachingContext({
+    fen: START, mode: 'practice', intent: 'hint', hintLevel: 4, question: 'q'
+  }).ok, false, 'hint levels stay within 1-3');
 });

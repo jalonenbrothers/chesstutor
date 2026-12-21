@@ -11,7 +11,8 @@ test('checked-in coach fixtures match what TeachingContext really produces', () 
   assert.deepEqual(onDisk, new Set([
     'practice-no-engine.json',
     'lesson-with-engine-metadata.json',
-    'practice-multilingual.json'
+    'practice-multilingual.json',
+    'practice-hint-nudged.json'
   ]), 'fixture set must match the generator output exactly');
   for (const { name, request } of buildFixtureRequests()) {
     const file = JSON.parse(readFileSync(`${FIXTURE_DIR}${name}.json`, 'utf8'));
@@ -39,4 +40,13 @@ test('fixture engine metadata variants are exactly the two PHP must distinguish'
   assert.equal(variants[1].depth, 12);
   assert.equal(variants[1].elapsed_ms, 248);
   assert.deepEqual(Object.keys(variants[1]).sort(), ['depth', 'elapsed_ms', 'engine']);
+  // the nudged hint keeps engine provenance but drops advisory moves (P2 leak guard)
+  assert.deepEqual(
+    buildFixtureRequests()[3].request.context.advisory_moves, [],
+    'early hint level filters the engine move from the wire contract');
+  assert.equal(buildFixtureRequests()[3].request.context.engine.engine, 'Stockfish 19.0.2');
+  assert.equal(
+    buildFixtureRequests()[1].request.context.advisory_moves.length, 2,
+    'reveal-level hint carries its advisory moves (both fixture PVs)'
+  );
 });
