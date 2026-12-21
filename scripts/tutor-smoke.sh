@@ -63,6 +63,23 @@ expect "oversized body is rejected" 413 \
 expect "empty question is rejected" 422 \
   -X POST -H 'Content-Type: application/json' -d '{"fen":"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1","last_move":"","question":"   "}' "$BASE/api/tutor.php"
 
+echo "-- coach.php (M4.1 context endpoint) --"
+
+# Minimal valid M4.0 teaching context as built by public/js/tutor/TeachingContext.js.
+VALID_CONTEXT='{"context":{"schema_version":1,"context_id":"ctx-start-0123abcd","fen":"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1","mode":"practice","lesson_id":null,"level":"beginner","intent":"question","question":"What should I think about?","facts":[],"advisory_moves":[]}}'
+
+expect "coach: valid context with no API key answers offline setup message -> 200" 200 \
+  -X POST -H 'Content-Type: application/json' -d "$VALID_CONTEXT" "$BASE/api/coach.php"
+expect "coach: GET is rejected with 405 -> 405" 405 "$BASE/api/coach.php"
+expect "coach: malformed JSON is rejected" 400 \
+  -X POST -H 'Content-Type: application/json' -d '{"context":' "$BASE/api/coach.php"
+expect "coach: missing context envelope is rejected" 422 \
+  -X POST -H 'Content-Type: application/json' -d '{"fen":"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1","question":"hi"}' "$BASE/api/coach.php"
+expect "coach: unsupported schema_version is rejected as safe JSON (setup path)" 400 \
+  -X POST -H 'Content-Type: application/json' -d '{"context":{"schema_version":99,"context_id":"ctx-start-0123abcd","fen":"x","mode":"practice","level":"beginner","intent":"question","question":"What?"}}' "$BASE/api/coach.php"
+expect "coach: malformed FEN inside the context is rejected" 400 \
+  -X POST -H 'Content-Type: application/json' -d '{"context":{"schema_version":1,"context_id":"ctx-start-0123abcd","fen":"not a fen","mode":"practice","level":"beginner","intent":"question","question":"What?"}}' "$BASE/api/coach.php"
+
 stop_server
 trap - EXIT
 
@@ -71,6 +88,8 @@ start_server production
 trap stop_server EXIT
 expect "billable endpoint is denied outside development" 403 \
   -X POST -H 'Content-Type: application/json' -d "$VALID_BODY" "$BASE/api/tutor.php"
+expect "coach: billable coach endpoint is denied outside development" 403 \
+  -X POST -H 'Content-Type: application/json' -d "$VALID_CONTEXT" "$BASE/api/coach.php"
 stop_server
 trap - EXIT
 

@@ -67,7 +67,22 @@ $config = AppConfig::openrouter();
 if ($config['api_key'] === '' || $config['model'] === '' || AppConfig::aiDisabled()) {
     require_once dirname(__DIR__, 2) . '/src/Tutor/TutorContextValidator.php';
     require_once dirname(__DIR__, 2) . '/src/Tutor/TutorPrompt.php';
-    $context = TutorContextValidator::validate($request['context']);
+    try {
+        $context = TutorContextValidator::validate($request['context']);
+    } catch (TutorProviderException $error) {
+        // Rejected contexts must fail as parseable JSON on every path, and
+        // the validator's internal detail stays in the server log.
+        error_log('[chess-tutor] coach context rejected (' . $error->errorCode . '): ' . $error->getMessage());
+        send(
+            $error->httpStatus >= 400 && $error->httpStatus < 600 ? $error->httpStatus : 400,
+            [
+                'message' => $error->clientMessage(),
+                'mode' => 'error',
+                'context_id' => '',
+                'schema_version' => TutorPrompt::REPLY_SCHEMA_VERSION
+            ]
+        );
+    }
     send(200, [
         'message' => TutorPrompt::fallbackMessage($context),
         'mode' => 'setup',
