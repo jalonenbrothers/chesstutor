@@ -31,6 +31,11 @@ jobs:
           for file in public/index.php public/api/*.php src/*.php src/Tutor/*.php; do
             php -l "$file"
           done
+      - name: PHP runtime validation inside the shipped Docker image
+        run: |
+          docker build -t chesstutor-test .
+          docker run --rm -v "$PWD":/var/www/html --entrypoint php chesstutor-test scripts/run-php-tests.php
+          docker run --rm -v "$PWD":/var/www/html --entrypoint bash chesstutor-test scripts/tutor-smoke.sh
       - name: AI endpoint contract smoke (dev gate, production gate, validation)
         run: scripts/tutor-smoke.sh
       - name: Install Playwright browsers

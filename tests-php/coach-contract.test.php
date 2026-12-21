@@ -69,6 +69,30 @@ t('engine metadata is bounded, exactly shaped, advisory-only input', function ()
     }
 });
 
+t('question length parity: one character+byte policy shared with the browser', function () {
+    $base = fixtureBodies()['practice-no-engine'];
+    $accept = [
+        'latin accents at 110 chars' => str_repeat('ä', 110),        // 110 chars, 220 bytes
+        'astral chars at 150x4 bytes' => str_repeat('🐎', 150),      // 150 chars, 600 bytes
+        'mixed scripts' => 'tårn หมากรุก + �curso',
+    ];
+    foreach ($accept as $label => $question) {
+        TutorContextValidator::validate(array_merge($base, ['question' => $question]));
+    }
+    $reject = [
+        '201 code points' => str_repeat('ä', 201),
+        '604 bytes within the char cap' => str_repeat('🐎', 151),
+    ];
+    foreach ($reject as $label => $question) {
+        try {
+            TutorContextValidator::validate(array_merge($base, ['question' => $question]));
+            check(false, "expected rejection for {$label}");
+        } catch (TutorProviderException $e) {
+            check($e->errorCode === 'context_question', "{$label}: {$e->errorCode}");
+        }
+    }
+});
+
 t('a reply conforming to the generated model schema passes TutorReplyValidator', function () {
     $context = TutorContextValidator::validate(fixtureBodies()['lesson-with-engine-metadata']);
     $schema = TutorPrompt::replySchema($context);

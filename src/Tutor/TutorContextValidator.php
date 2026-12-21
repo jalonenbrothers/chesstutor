@@ -23,6 +23,17 @@ final class TutorContextValidator
         '(?:[KQkq]{1,4}|-) (?:-|[a-h][36]) (?:0|[1-9][0-9]*) (?:0|[1-9][0-9]*)\z/';
 
     /**
+     * Shared length policy with public/js/tutor/TeachingContext.js (P2-F):
+     * a Unicode character cap plus a separate UTF-8 byte cap, so a text the
+     * browser accepts is never rejected server-side. Implemented with
+     * strlen/preg only — deliberately no mbstring dependency (P1-E).
+     */
+    private const QUESTION_MAX_CHARS = 200;
+    private const QUESTION_MAX_BYTES = 600;
+    private const FACT_TEXT_MAX_CHARS = 160;
+    private const FACT_TEXT_MAX_BYTES = 480;
+
+    /**
      * @return array<string, mixed> validated context (never trust the raw input further)
      * @throws TutorProviderException with CODE_* codes on any violation
      */
@@ -57,7 +68,8 @@ final class TutorContextValidator
             throw new TutorProviderException('context_lesson', 400, 'malformed lesson id');
         }
         $question = $input['question'] ?? null;
-        if (!is_string($question) || $question === '' || strlen($question) > 200
+        if (!is_string($question) || $question === ''
+            || !self::textWithin($question, self::QUESTION_MAX_CHARS, self::QUESTION_MAX_BYTES)
             || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $question) === 1
             || preg_match('/<\/?[a-z][^>]*>/i', $question) === 1) {
             throw new TutorProviderException('context_question', 400, 'malformed question');
@@ -111,6 +123,21 @@ final class TutorContextValidator
         return $engine;
     }
 
+    /**
+     * Unicode character and byte bounds in one policy. The dot matches one
+     * code point under /u; input already survived json_decode, so the UTF-8
+     * is well-formed and preg cannot fail here — a false return still fails
+     * closed.
+     */
+    private static function textWithin(string $text, int $maxChars, int $maxBytes): bool
+    {
+        if (strlen($text) > $maxBytes) {
+            return false;
+        }
+        $chars = preg_match_all('/./us', $text);
+        return is_int($chars) && $chars <= $maxChars;
+    }
+
     private static function validateFacts(mixed $facts): array
     {
         if (!is_array($facts)) {
@@ -139,7 +166,8 @@ final class TutorContextValidator
             if (!in_array($fact['confidence'], self::CONFIDENCE, true)) {
                 throw new TutorProviderException('context_facts', 400, 'unknown confidence');
             }
-            if (mb_strlen($fact['text']) > 160 || preg_match('/[<>]/', $fact['text']) === 1
+            if (!self::textWithin($fact['text'], self::FACT_TEXT_MAX_CHARS, self::FACT_TEXT_MAX_BYTES)
+                || preg_match('/[<>]/', $fact['text']) === 1
                 || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $fact['text']) === 1) {
                 throw new TutorProviderException('context_facts', 400, 'fact text malformed');
             }

@@ -120,3 +120,11 @@ test('intents stay inside the closed enum', () => {
     assert.equal(buildTeachingContext({ ...baseInput(), intent }).ok, true, intent);
   }
 });
+
+test('question limits share the character+byte policy with PHP', () => {
+  assert.equal(buildTeachingContext({ ...baseInput(), question: 'ä'.repeat(200) }).ok, true,
+    '200 code points always fit (400 bytes <= the 600-byte cap)');
+  assert.equal(buildTeachingContext({ ...baseInput(), question: 'ä'.repeat(201) }).ok, false);
+  assert.equal(buildTeachingContext({ ...baseInput(), question: '🐎'.repeat(101) }).ok, false,
+    '202 UTF-16 units are over the browser bound even at 404 bytes');
+});

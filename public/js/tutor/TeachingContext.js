@@ -12,14 +12,23 @@ export const FACT_SOURCES = Object.freeze(['chessjs', 'stockfish', 'lesson']);
 export const CONFIDENCE = Object.freeze(['exact', 'qualified', 'advisory']);
 export const INTENTS = Object.freeze(['explain', 'hint', 'question', 'encourage']);
 
-/** Hard bounds so the record can never balloon or smuggle prose. */
+/**
+ * Hard bounds so the record can never balloon or smuggle prose. Question and
+ * fact-text limits share one policy with src/Tutor/TutorContextValidator.php
+ * (P2-F): a Unicode character cap plus a separate UTF-8 byte cap, so the
+ * browser never submits text the server would reject.
+ */
 const LIMITS = Object.freeze({
-  question: 200,   // mirrors /api/coach.php's server-side limit
+  question: 200,
+  questionBytes: 600,
   facts: 10,
   advisoryMoves: 3,
   factText: 160,
+  factTextBytes: 480,
   fen: 120
 });
+
+const byteLength = text => new TextEncoder().encode(text).length;
 
 const LESSON_ID_RE = /^[a-z0-9-]{1,64}$/;
 const CONTROL_CHARS_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/;
@@ -49,6 +58,7 @@ export function buildTeachingContext({
 
   if (typeof question !== 'string'
     || question.length === 0 || question.length > LIMITS.question
+    || byteLength(question) > LIMITS.questionBytes
     || CONTROL_CHARS_RE.test(question)
     || /<\/?[a-z][^>]*>/i.test(question)) {
     return { ok: false, error: 'invalid-question' };
@@ -93,6 +103,7 @@ export function deriveFactRecords(facts) {
   const records = [];
   const push = (kind, text) => {
     if (records.length >= LIMITS.facts) return;
+    if (text.length > LIMITS.factText || byteLength(text) > LIMITS.factTextBytes) return;
     records.push({ id: `f${records.length + 1}`, kind, text, source: 'chessjs', confidence: 'exact' });
   };
 
