@@ -55,6 +55,9 @@ final class TutorReplyValidator
             $known = $listKey === 'selected_fact_ids'
                 ? array_column($context['facts'], 'id')
                 : array_column($context['advisory_moves'], 'id');
+            if (count($list) !== count(array_unique($list))) {
+                throw new TutorProviderException('reply_' . $listKey, 422, 'duplicate ids');
+            }
             foreach ($list as $id) {
                 if (!is_string($id) || !in_array($id, $known, true)) {
                     throw new TutorProviderException('reply_' . $listKey, 422, 'id not in context: not \"' . substr((string)$id, 0, 20) . '"');

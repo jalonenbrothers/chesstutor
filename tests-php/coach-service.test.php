@@ -155,6 +155,40 @@ t('prompt injection inside the question never reaches the system prompt', functi
     check(str_contains($seenUser, 'untrusted data'), 'user content framed as untrusted');
 });
 
+t('the prompt never labels HTTP-supplied facts as server-verified (P2-G)', function () {
+    $seenUser = '';
+    $service = serviceWith(function (array $messages, array $schema) use (&$seenUser): array {
+        $seenUser = $messages[1]['content'];
+        return [
+            'schema_version' => 1, 'context_id' => 'ctx-7-1a2b3c4d', 'style' => 'socratic',
+            'selected_fact_ids' => ['f1'], 'suggested_move_ids' => [], 'question_id' => '', 'next_action' => 'keep_exploring'
+        ];
+    });
+    $service->coach(SAMPLE_CONTEXT);
+    check(!str_contains($seenUser, 'verified_facts'),
+        'the data key must not present client claims as verified facts');
+    check(str_contains($seenUser, 'client_reported_facts'),
+        'facts ride as explicitly client-reported data');
+});
+
+t('model answers repeating the same id are rejected and fall back (P2-H)', function () {
+    $duplicateFacts = serviceWith(fn(): array => [
+        'schema_version' => 1, 'context_id' => 'ctx-7-1a2b3c4d', 'style' => 'direct',
+        'selected_fact_ids' => ['f1', 'f1'], 'suggested_move_ids' => [],
+        'question_id' => '', 'next_action' => 'keep_exploring'
+    ]);
+    check($duplicateFacts->coach(SAMPLE_CONTEXT)['mode'] === 'fallback',
+        'duplicated fact ids must not render');
+
+    $duplicateMoves = serviceWith(fn(): array => [
+        'schema_version' => 1, 'context_id' => 'ctx-7-1a2b3c4d', 'style' => 'direct',
+        'selected_fact_ids' => [], 'suggested_move_ids' => ['m1', 'm1'],
+        'question_id' => '', 'next_action' => 'try_move'
+    ]);
+    check($duplicateMoves->coach(SAMPLE_CONTEXT)['mode'] === 'fallback',
+        'duplicated move ids must not render twice');
+});
+
 t('no credentials ever appear in replies, messages or errors', function () {
     require_once __DIR__ . '/../src/Tutor/OpenRouterProvider.php';
     $key = 'sk-or-v1-SECRETSECRETSECRETSECRET';
