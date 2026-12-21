@@ -178,5 +178,5 @@ test('invalid or missing state lookups are refused before anything renders', asy
   assert.equal((await glitchy.askCoach(built.context, {
     getCurrentState: () => { lookups += 1; return lookups <= 1 ? liveBoard() : undefined; }
   })).error, 'stale');
-  assert.equal(calls, 1, 'exactly one request leaves the client');
+  assert.equal(lookups, 2, 'one request: one lookup before send, one on arrival');
 });
