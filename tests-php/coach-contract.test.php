@@ -47,6 +47,11 @@ t('engine metadata is bounded, exactly shaped, advisory-only input', function ()
     $base = fixtureBodies()['lesson-with-engine-metadata'];
     TutorContextValidator::validate($base); // must not throw
 
+    // JSON object key order is not significant (P3): reordered engines validate.
+    TutorContextValidator::validate(array_merge($base, [
+        'engine' => ['elapsed_ms' => 248, 'engine' => 'Stockfish 19.0.2', 'depth' => 12]
+    ]));
+
     $cases = [
         'string instead of object' => 'stockfish',
         'unknown sub-key' => ['engine' => 'x', 'depth' => 1, 'elapsed_ms' => 1, 'extra' => 1],

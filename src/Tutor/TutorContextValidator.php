@@ -103,8 +103,10 @@ final class TutorContextValidator
         if ($engine === null) {
             return null;
         }
+        // Exactly this key set — JSON object key order carries no meaning.
         if (!is_array($engine) || array_is_list($engine)
-            || array_keys($engine) !== ['engine', 'depth', 'elapsed_ms']) {
+            || count($engine) !== 3
+            || array_diff(array_keys($engine), ['engine', 'depth', 'elapsed_ms']) !== []) {
             throw new TutorProviderException('context_engine', 400, 'engine must be null or {engine, depth, elapsed_ms}');
         }
         $name = $engine['engine'];
