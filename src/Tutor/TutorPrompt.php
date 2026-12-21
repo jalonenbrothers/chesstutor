@@ -86,6 +86,18 @@ final class TutorPrompt
 
     /** Fact kinds after which the game is over and next-move coaching is wrong. */
     private const TERMINAL_FACT_KINDS = ['checkmate', 'stalemate', 'insufficient_material', 'draw'];
+    private const GAME_OVER_LINE = 'The game has finished — set up a new board to keep practising.';
+
+    /** True when the validated context describes a finished game. */
+    private static function contextIsTerminal(array $context): bool
+    {
+        foreach ($context['facts'] ?? [] as $fact) {
+            if (in_array($fact['kind'] ?? '', self::TERMINAL_FACT_KINDS, true)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /** Deterministic offline reply: authored templates, zero model output. */
     public static function fallbackMessage(array $context): string
@@ -99,11 +111,9 @@ final class TutorPrompt
         }
         // A finished game must not be coached towards making another move,
         // nor asked irrelevant questions about development or the centre.
-        foreach ($context['facts'] ?? [] as $fact) {
-            if (in_array($fact['kind'] ?? '', self::TERMINAL_FACT_KINDS, true)) {
-                $parts[] = 'The game has finished — set up a new board to keep practising.';
-                return implode(' ', $parts);
-            }
+        if (self::contextIsTerminal($context)) {
+            $parts[] = self::GAME_OVER_LINE;
+            return implode(' ', $parts);
         }
         $question = self::QUESTION_BANK['spot_threats'];
         if (!empty($context['advisory_moves'])) {
@@ -137,12 +147,25 @@ final class TutorPrompt
         if ($reply['question_id'] !== '' && isset(self::QUESTION_BANK[$reply['question_id']])) {
             $parts[] = self::QUESTION_BANK[$reply['question_id']];
         }
+        $nextActionPart = '';
         if ($reply['next_action'] === 'try_move' && !empty($reply['suggested_move_ids'])) {
-            $parts[] = 'Try it on the board and see what happens.';
+            $nextActionPart = 'Try it on the board and see what happens.';
         } elseif ($reply['next_action'] === 'keep_exploring') {
-            $parts[] = 'Keep exploring — look around before you decide.';
+            $nextActionPart = 'Keep exploring — look around before you decide.';
         } elseif ($reply['next_action'] === 'look_for_threat') {
-            $parts[] = 'Before moving, check what your opponent might be planning.';
+            $nextActionPart = 'Before moving, check what your opponent might be planning.';
+        }
+        // Next-move coaching never applies to a finished game.
+        if ($nextActionPart !== '' && !self::contextIsTerminal($context)) {
+            $parts[] = $nextActionPart;
+        }
+        if (self::contextIsTerminal($context)) {
+            if ($parts === []) {
+                // Nothing chosen for a finished game: the authored fallback
+                // carries the terminal facts plus game-over guidance.
+                return self::fallbackMessage($context);
+            }
+            $parts[] = self::GAME_OVER_LINE;
         }
         // A schema-valid reply that selected nothing substantive renders the
         // authored fallback content — never a bare greeting preamble.
