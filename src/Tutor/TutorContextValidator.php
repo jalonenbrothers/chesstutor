@@ -28,7 +28,7 @@ final class TutorContextValidator
      */
     public static function validate(array $input): array
     {
-        $expectedKeys = ['schema_version', 'context_id', 'fen', 'mode', 'lesson_id', 'level', 'intent', 'question', 'facts', 'advisory_moves'];
+        $expectedKeys = ['schema_version', 'context_id', 'fen', 'mode', 'lesson_id', 'level', 'intent', 'question', 'facts', 'advisory_moves', 'engine'];
         $unknown = array_diff(array_keys($input), $expectedKeys);
         if ($unknown !== []) {
             throw new TutorProviderException('context_schema_unknown_keys', 400, 'unknown keys: ' . implode(',', $unknown));
@@ -64,6 +64,7 @@ final class TutorContextValidator
         }
         $facts = self::validateFacts($input['facts'] ?? null);
         $advisory = self::validateAdvisory($input['advisory_moves'] ?? null);
+        $engine = self::validateEngine($input['engine'] ?? null);
         return [
             'schema_version' => 1,
             'context_id' => $input['context_id'],
@@ -74,8 +75,40 @@ final class TutorContextValidator
             'intent' => $input['intent'],
             'question' => $question,
             'facts' => $facts,
-            'advisory_moves' => $advisory
+            'advisory_moves' => $advisory,
+            'engine' => $engine
         ];
+    }
+
+    /**
+     * Optional client-reported engine provenance for the advisory moves.
+     * Strictly bounded shape and ranges — and still only what the browser
+     * claims: never treated as a server-verified engine result.
+     * @return array<string, mixed>|null
+     */
+    private static function validateEngine(mixed $engine): ?array
+    {
+        if ($engine === null) {
+            return null;
+        }
+        if (!is_array($engine) || array_is_list($engine)
+            || array_keys($engine) !== ['engine', 'depth', 'elapsed_ms']) {
+            throw new TutorProviderException('context_engine', 400, 'engine must be null or {engine, depth, elapsed_ms}');
+        }
+        $name = $engine['engine'];
+        if ($name !== null && (!is_string($name) || $name === '' || strlen($name) > 64
+            || preg_match('/[\x00-\x1F\x7F]/', $name) === 1)) {
+            throw new TutorProviderException('context_engine', 400, 'engine name malformed');
+        }
+        $depth = $engine['depth'];
+        if ($depth !== null && (!is_int($depth) || $depth < 1 || $depth > 99)) {
+            throw new TutorProviderException('context_engine', 400, 'engine depth out of range');
+        }
+        $elapsedMs = $engine['elapsed_ms'];
+        if ($elapsedMs !== null && (!is_int($elapsedMs) || $elapsedMs < 0 || $elapsedMs > 600000)) {
+            throw new TutorProviderException('context_engine', 400, 'engine elapsed_ms out of range');
+        }
+        return $engine;
     }
 
     private static function validateFacts(mixed $facts): array

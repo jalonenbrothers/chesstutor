@@ -63,6 +63,10 @@ final class TutorPrompt
             'type' => 'object',
             'properties' => [
                 'schema_version' => ['type' => 'integer', 'enum' => [self::REPLY_SCHEMA_VERSION]],
+                // The reply must carry the exact context id it answers, so a
+                // stray or mixed-up model answer cannot bind to another
+                // board: the validator enforces the same requirement.
+                'context_id' => ['type' => 'string', 'enum' => [$context['context_id']]],
                 'style' => ['type' => 'string', 'enum' => self::STYLES],
                 'selected_fact_ids' => [
                     'type' => 'array', 'maxItems' => 5,
@@ -75,7 +79,7 @@ final class TutorPrompt
                 'question_id' => ['type' => 'string', 'enum' => array_merge([''], array_keys(self::QUESTION_BANK))],
                 'next_action' => ['type' => 'string', 'enum' => self::NEXT_ACTIONS]
             ],
-            'required' => ['schema_version', 'style', 'selected_fact_ids', 'suggested_move_ids', 'question_id', 'next_action'],
+            'required' => ['schema_version', 'context_id', 'style', 'selected_fact_ids', 'suggested_move_ids', 'question_id', 'next_action'],
             'additionalProperties' => false
         ];
     }

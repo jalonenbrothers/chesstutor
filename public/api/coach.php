@@ -62,9 +62,10 @@ if (!is_array($request) || array_is_list($request) || !isset($request['context']
 }
 
 $config = AppConfig::openrouter();
-// The kill switch allows test/dev deployments to run fully offline even with
-// a real key present in config/config.php.
-if ($config['api_key'] === '' || $config['model'] === '' || AppConfig::aiDisabled()) {
+// OPENROUTER_DISABLED and empty configuration both surface as empty key or
+// model here (openrouter() already applies the kill switch), so the setup
+// branch is reached without reaching beyond AppConfig's public contract.
+if ($config['api_key'] === '' || $config['model'] === '') {
     require_once dirname(__DIR__, 2) . '/src/Tutor/TutorContextValidator.php';
     require_once dirname(__DIR__, 2) . '/src/Tutor/TutorPrompt.php';
     try {

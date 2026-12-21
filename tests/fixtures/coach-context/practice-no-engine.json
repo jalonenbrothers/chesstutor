@@ -1,0 +1,30 @@
+{
+  "context": {
+    "schema_version": 1,
+    "context_id": "ctx-7-5830501f",
+    "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "mode": "practice",
+    "lesson_id": null,
+    "level": "beginner",
+    "intent": "question",
+    "question": "What beginner idea should I practise?",
+    "facts": [
+      {
+        "id": "f1",
+        "kind": "side_to_move",
+        "text": "White to move.",
+        "source": "chessjs",
+        "confidence": "exact"
+      },
+      {
+        "id": "f2",
+        "kind": "quiet_position",
+        "text": "The position is quiet: no checks or captures stand out.",
+        "source": "chessjs",
+        "confidence": "exact"
+      }
+    ],
+    "advisory_moves": [],
+    "engine": null
+  }
+}

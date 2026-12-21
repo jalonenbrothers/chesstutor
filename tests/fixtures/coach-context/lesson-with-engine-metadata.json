@@ -1,0 +1,55 @@
+{
+  "context": {
+    "schema_version": 1,
+    "context_id": "ctx-3-ec445e69",
+    "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "mode": "lesson",
+    "lesson_id": "centre-pawn",
+    "level": "beginner",
+    "intent": "hint",
+    "question": "Where should my first pawn go?",
+    "facts": [
+      {
+        "id": "f1",
+        "kind": "side_to_move",
+        "text": "White to move.",
+        "source": "chessjs",
+        "confidence": "exact"
+      },
+      {
+        "id": "f2",
+        "kind": "quiet_position",
+        "text": "The position is quiet: no checks or captures stand out.",
+        "source": "chessjs",
+        "confidence": "exact"
+      }
+    ],
+    "advisory_moves": [
+      {
+        "id": "m1",
+        "uci": "e2e4",
+        "san": "e4",
+        "continuation": [
+          "e5"
+        ],
+        "source": "stockfish",
+        "confidence": "advisory"
+      },
+      {
+        "id": "m2",
+        "uci": "d2d4",
+        "san": "d4",
+        "continuation": [
+          "d5"
+        ],
+        "source": "stockfish",
+        "confidence": "advisory"
+      }
+    ],
+    "engine": {
+      "engine": "Stockfish 19.0.2",
+      "depth": 12,
+      "elapsed_ms": 248
+    }
+  }
+}

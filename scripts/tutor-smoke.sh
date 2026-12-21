@@ -39,6 +39,22 @@ expect() {
   fi
 }
 
+# expect_status_body LABEL EXPECTED_STATUS NEEDLE curl-args...
+#   additionally requires the response body to contain NEEDLE.
+expect_body() {
+  local label=$1 expected=$2 needle=$3; shift 3
+  local status body
+  body=$(mktemp)
+  status=$(curl -s -o "$body" -w '%{http_code}' "$@")
+  if [ "$status" = "$expected" ] && grep -qF -- "$needle" "$body"; then
+    PASS=$((PASS + 1)); echo "  ok   $label -> $status"
+  else
+    FAIL=$((FAIL + 1)); echo "  FAIL $label -> got $status"
+    head -c 200 "$body"; echo
+  fi
+  rm -f "$body"
+}
+
 echo "== development mode =="
 start_server development
 trap stop_server EXIT
@@ -80,6 +96,39 @@ expect "coach: unsupported schema_version is rejected as safe JSON (setup path)"
 expect "coach: malformed FEN inside the context is rejected" 400 \
   -X POST -H 'Content-Type: application/json' -d '{"context":{"schema_version":1,"context_id":"ctx-start-0123abcd","fen":"not a fen","mode":"practice","level":"beginner","intent":"question","question":"What?"}}' "$BASE/api/coach.php"
 
+# Cross-language fixtures: the exact request bodies the real browser module
+# public/js/tutor/TeachingContext.js builds (regenerate with
+# node scripts/generate-context-fixture.mjs). Each must be accepted via the
+# no-key setup branch and echo its own context id.
+for fixture in tests/fixtures/coach-context/*.json; do
+  fixture_id=$(php -r '$c = json_decode(file_get_contents($argv[1]), true); echo $c["context"]["context_id"];' "$fixture")
+  expect_body "coach: browser fixture $(basename "$fixture") accepted with matching context id" 200 "$fixture_id" \
+    -X POST -H 'Content-Type: application/json' --data-binary "@$fixture" "$BASE/api/coach.php"
+done
+
+stop_server
+trap - EXIT
+
+echo "== configured (dummy) key: provider boundary =="
+# A configured-but-fake key must reach the provider boundary without a PHP
+# fatal (P0-A)and degrade to the deterministic fallback — never the offline
+# setup answer, which would prove the provider was never contacted. An
+# invalid key spends nothing: OpenRouter answers 401, and a network-less
+# environment fails the transport; both paths end in the same safe fallback.
+start_dummy_key_server() {
+  OPENROUTER_API_KEY='sk-or-dummy-key-for-tests' OPENROUTER_MODEL='dummy/model' \
+    APP_ENV=development php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
+  SERVER_PID=$!
+  for _ in $(seq 1 50); do
+    curl -s -o /dev/null "$BASE/" && break
+    sleep 0.1
+  done
+}
+
+start_dummy_key_server
+trap stop_server EXIT
+expect_body "coach: configured dummy key reaches the provider boundary and falls back safely (never a fatal, never the setup answer)" 200 '"mode":"fallback"' \
+  -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
 stop_server
 trap - EXIT
 
