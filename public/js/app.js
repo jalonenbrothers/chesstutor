@@ -276,6 +276,9 @@ function showLessonHint() {
     if (!runner.lesson || course.activeId !== runner.lesson.id) return;
     const hint = runner.nextHint();
     if (!hint) return;
+    // An authored lesson hint supersedes any in-flight remote coach work
+    // (M4.3.1.1 P1-E) and retracts any stale source label (P1-F).
+    coach.beginAuthoredMessage();
     board.showHint({ squares: hint.squares, arrows: hint.arrows });
     coachText = `Hint ${hint.level} of ${hint.total}: ${hint.text}`;
     hintActive = true;
@@ -287,6 +290,7 @@ function showLessonHint() {
   if (step?.actor !== 'student') return;
   const resolved = session.findSan(step.san);
   if (!resolved) return;
+  coach.beginAuthoredMessage();
   board.showHint({ arrows: [{ type: 'info', from: resolved.from, to: resolved.to }] });
   coachText = 'Here is the idea we are practising, drawn as an arrow. The move is still yours to make!';
   hintActive = true;
@@ -836,22 +840,24 @@ let coachSource = null;
  * Authored practice hint rendering (M4.2.1 P1-B): the ladder lives in
  * PracticeHints and runs fully offline from chess.js-verified facts —
  * model output is never involved, so no hint can leak or spend a request.
+ * Returns whether a hint was painted; the source label is owned by
+ * CoachController (M4.3.1.1 P1-F), so invalidation retracts it reliably.
  */
 function renderPracticeHint(level) {
-  if (cursor.isReviewing || mode !== 'practice' || session.state().gameOver) return;
+  if (cursor.isReviewing || mode !== 'practice' || session.state().gameOver) return false;
   const fen = session.state().fen;
   const analysisResult = mode === 'practice' && analysis.lastVerified?.fen === fen
     ? analysis.lastVerified
     : null;
   const hint = practiceHint({ facts: positionFacts(fen), analysis: analysisResult, level });
   coachText = `Hint ${level} of 3: ${hint.text}`;
-  coachSource = 'Using offline chess facts';
   if (hint.squares.length > 0 || hint.arrows.length > 0) {
     board.clearHint();
     board.showHint({ squares: hint.squares, arrows: hint.arrows });
     hintActive = true;
   }
   render();
+  return true;
 }
 
 const coach = new CoachController({
@@ -887,11 +893,14 @@ $('coach-hint').addEventListener('click', () => {
 });
 
 /** Free questions ride the validated structured coach contract (M4.2.1
- * P1-C): never the legacy unstructured tutor route. */
+ * P1-C): never the legacy unstructured tutor route. An empty question takes
+ * over the coach panel (M4.3.1.1 P2-J): a pending remote reply must never
+ * overwrite the local verdict. */
 $('ask-tutor').addEventListener('click', () => {
   if (mode !== 'practice' && mode !== 'lesson') return;
   const question = $('question').value.trim();
   if (question === '') {
+    coach.beginAuthoredMessage();
     coachText = 'Type a question first — then I can help.';
     render();
     return;

@@ -145,6 +145,83 @@ test('a locally rejected request supersedes an in-flight one (P3-H)', async () =
   assert.equal(controller.busy, false);
 });
 
+test('a deferred Explain reply never overwrites an authored hint (P1-E)', async () => {
+  let releaseExplain;
+  const gate = new Promise(resolve => { releaseExplain = resolve; });
+  const { controller, painted, sources, busyFlags } = harness({
+    fetchImpl: async (url, init) => {
+      await gate;
+      return { ok: true, json: async () => replyFor(JSON.parse(init.body)) };
+    }
+  });
+  const slowExplain = controller.explain();
+  assert.equal(busyFlags.at(-1), true, 'explain holds the busy flag in flight');
+  controller.onPracticeHint = level => { painted.push(`Hint ${level} of 3: authored nudge`); return true; };
+  controller.hint(); // authored hint affiliates the panel while Explain is out
+  releaseExplain();
+  await slowExplain;
+  assert.ok(painted.some(text => text.includes('Hint')), 'the hint is the verdict');
+  assert.ok(!painted.some(text => text.includes('MOCK COACH REPLY')),
+    'a late Explain reply must never paint over an authored hint');
+  assert.equal(sources.at(-1), 'Using offline chess facts',
+    'the authored hint owns the source label');
+  assert.equal(controller.busy, false, 'busy state was recovered owner-safely');
+});
+
+test('an authored hint label is retracted by invalidation and deps-level declines (P1-F)', async () => {
+  const { controller, sources } = harness({
+    fetchImpl: async () => ({ ok: true, json: async () => replyFor({ context: { context_id: 'x' } }) })
+  });
+  controller.onPracticeHint = () => false; // nothing painted for this board
+  controller.hint();
+  assert.ok(!sources.some(label => label === 'Using offline chess facts'),
+    'a declined hint paints no source label');
+  controller.onPracticeHint = () => true;
+  controller.hint();
+  assert.equal(sources.at(-1), 'Using offline chess facts', 'painted hint owns the label');
+  controller.invalidate(); // move/undo/mode switch
+  assert.equal(sources.at(-1), null, 'invalidation retracts the hint attribution');
+  assert.equal(controller.busy, false);
+});
+
+test('repeated hints while a remote reply is pending never resurrect it (P1-E)', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const { controller, painted } = harness({
+    fetchImpl: async (url, init) => {
+      await gate;
+      if (!JSON.parse(init.body)) return { ok: true, json: async () => ({}) };
+      return { ok: true, json: async () => replyFor(JSON.parse(init.body)) };
+    }
+  });
+  const slowExplain = controller.explain();
+  controller.hint();
+  controller.hint();
+  release();
+  await slowExplain;
+  assert.ok(!painted.some(text => text.includes('MOCK COACH REPLY')),
+    'no remote result may paint after authored hints own the panel');
+});
+
+test('beginAuthoredMessage retires remote work and clears attribution for app-painted verdicts (P2-J)', async () => {
+  let releaseExplain;
+  const gate = new Promise(resolve => { releaseExplain = resolve; });
+  const { controller, painted, sources } = harness({
+    fetchImpl: async (url, init) => {
+      await gate;
+      return { ok: true, json: async () => replyFor(JSON.parse(init.body)) };
+    }
+  });
+  const slowExplain = controller.explain();
+  controller.beginAuthoredMessage();
+  assert.equal(controller.busy, false, 'the busy flag is released before painting');
+  releaseExplain();
+  await slowExplain;
+  assert.ok(!painted.some(text => text.includes('MOCK COACH REPLY')),
+    'a pending reply never overwrites a locally-authored verdict');
+  assert.equal(sources.at(-1), null, 'authored verdicts carry no stale attribution');
+});
+
 test('the practice hint ladder is authored, offline and escalating (P1-B)', () => {
   const requests = [];
   const levels = [];

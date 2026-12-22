@@ -46,6 +46,9 @@ export class CoachController {
     if (typeof onPracticeHint !== 'function') {
       throw new Error('CoachController requires an authored practice-hint renderer.');
     }
+    // onPracticeHint(level, state) renders an authored hint and returns
+    // whether it actually painted (false when the current board position
+    // declines hints); only a painted hint takes over the source label.
     this.client = client;
     this.getCurrentState = getCurrentState;
     this.getAnalysis = getAnalysis;
@@ -97,18 +100,54 @@ export class CoachController {
   }
 
   /**
+   * Retire any in-flight remote request so an authored answer owns the
+   * coach message (M4.3.1.1 P1-E): the pending reply is aborted, its owner
+   * loses the panel and busy state is released owner-safely. The hint
+   * ladder state is deliberately untouched.
+   */
+  #retireRemote() {
+    this.#seq += 1;
+    this.#abort?.abort();
+    this.#abort = null;
+    if (this.busy) {
+      this.busy = false;
+      this.onBusy(false);
+    }
+  }
+
+  /**
+   * Take over the coach panel for a locally-authored action that paints its
+   * own message (lesson hints, question-form errors): retires any in-flight
+   * remote request and retracts the previous source attribution so the new
+   * verdict is never overwritten and never carries a stale label.
+   * Returns nothing; app code paints the message afterwards.
+   */
+  beginAuthoredMessage() {
+    this.#retireRemote();
+    this.onSource(null);
+    this.#labelled = false;
+  }
+
+  /**
    * Practice hint ladder per position: 1 nudge → 2 targeted squares → 3
    * reveal. Fully authored and offline (M4.2.1 P1-B): NO model call, so the
    * pedagogy always graduates deterministically and can never spend a
-   * provider request or leak the answer to a prompt.
+   * provider request or leak the answer to a prompt. The authored hint
+   * supersedes all older remote coach work (M4.3.1.1 P1-E): a late reply
+   * must never overwrite the hint, and the hint owns the source label
+   * (M4.3.1.1 P1-F) so invalidation retracts it exactly like an AI answer.
    */
   hint() {
     const state = this.#liveState();
     if (!state) return;
+    this.#retireRemote();
     const key = `${state.revision}:${state.fen}`;
     this.#hintLevel = this.#hintKey === key ? Math.min(3, this.#hintLevel + 1) : 1;
     this.#hintKey = key;
-    this.onPracticeHint(this.#hintLevel, state);
+    if (this.onPracticeHint(this.#hintLevel, state)) {
+      this.onSource(SOURCE_LABELS.fallback);
+      this.#labelled = true;
+    }
   }
 
   #liveState() {

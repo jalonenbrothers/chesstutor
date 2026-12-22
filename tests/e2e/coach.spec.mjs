@@ -159,6 +159,51 @@ function assertGraduated(messages) {
   }
 }
 
+test('a delayed Explain reply never overwrites an authored practice hint (P1-E)', async ({ page }) => {
+  await page.goto('/');
+  await page.route(COACH, async route => {
+    await delay(400);
+    await fulfillAi(route, 'STALE AFTER HINT');
+  });
+  await page.click('#coach-explain');
+  await expect(page.locator('#coach-message')).toContainText('Coach Pip is thinking');
+  await page.click('#coach-hint');
+  await expect(page.locator('#coach-message')).toContainText('Hint 1 of 3');
+  await expect(page.locator('#coach-source')).toContainText('Using offline chess facts');
+  await delay(600); // let the superseded Explain reply land
+  await expect(page.locator('#coach-message')).not.toContainText('STALE AFTER HINT');
+  await expect(page.locator('#coach-message')).toContainText('Hint 1 of 3');
+  await expect(page.locator('#coach-explain')).toContainText('Explain this position');
+});
+
+test('an authored hint retracts its source label when the board moves on (P1-F)', async ({ page }) => {
+  await page.goto('/');
+  await page.route(COACH, async route => { await fulfillAi(route); });
+  await page.click('#coach-hint');
+  await expect(page.locator('#coach-source')).toContainText('Using offline chess facts');
+  await typeMove(page, 'e4');
+  await expect(page.locator('#coach-message')).toContainText('You played e4');
+  await expect(page.locator('#coach-source')).toBeHidden();
+});
+
+test('an empty Ask takes over the panel and never loses it to a pending reply (P2-J)', async ({ page }) => {
+  await page.goto('/');
+  await page.route(COACH, async route => {
+    await delay(400);
+    await fulfillAi(route, 'STALE AFTER EMPTY ASK');
+  });
+  await page.click('#coach-explain');
+  await expect(page.locator('#coach-message')).toContainText('Coach Pip is thinking');
+  await page.fill('#question', '');
+  await page.click('#ask-tutor');
+  await expect(page.locator('#coach-message')).toContainText('Type a question first');
+  await delay(600); // the superseded Explain reply arrives now
+  await expect(page.locator('#coach-message')).not.toContainText('STALE AFTER EMPTY ASK');
+  await expect(page.locator('#coach-message')).toContainText('Type a question first');
+  await expect(page.locator('#coach-explain')).toContainText('Explain this position');
+  await expect(page.locator('#coach-source')).toBeHidden();
+});
+
 test('lesson hints stay authored: zero network calls', async ({ page }) => {
   await page.goto('/');
   let coachCalls = 0;
