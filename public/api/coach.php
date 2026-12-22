@@ -24,8 +24,15 @@ header('X-Content-Type-Options: nosniff');
 // free-model router timeouts configured below.
 ini_set('display_errors', '0');
 error_reporting(E_ALL);
+// Aligned deadlines (M4.3.1.1 P1-D): one clamped effective provider timeout
+// drives the transport, the wall clock AND the in-flight lease, so a live
+// request can never outlive its own reservation.
+$providerTimeout = max(
+    OpenRouterClient::MIN_TIMEOUT_SECONDS,
+    min(OpenRouterClient::MAX_TIMEOUT_SECONDS, AppConfig::openrouterTimeout() ?: OpenRouterClient::DEFAULT_TIMEOUT_SECONDS)
+);
 if (function_exists('set_time_limit')) {
-    @set_time_limit(120);
+    @set_time_limit($providerTimeout + 30);
 }
 
 function send(int $code, array $payload): never
@@ -53,6 +60,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 // docs/M4_3_THREAT_MODEL_AND_API_POLICY.md. Fail closed everywhere.
 // ---------------------------------------------------------------------------
 require_once dirname(__DIR__, 2) . '/src/Tutor/CoachAccessPolicy.php';
+require_once dirname(__DIR__, 2) . '/src/Tutor/QuotaStoreException.php';
 require_once dirname(__DIR__, 2) . '/src/Tutor/QuotaStore.php';
 require_once dirname(__DIR__, 2) . '/src/Tutor/RateLimiter.php';
 
@@ -96,14 +104,29 @@ $sessionKey = $sessionId === 'ip'
     : CoachAccessPolicy::sessionHash($hashSalt, $sessionId);
 $ipKey = CoachAccessPolicy::sessionHash($hashSalt, 'ip|' . $clientAddress);
 
+// Lease margin over the effective provider deadline: the in-flight
+// reservation outlives even a maximum-length live provider call, then dies
+// for crash recovery.
+const COACH_SLOT_LEASE_MARGIN_SECONDS = 10;
+
 $limiter = new RateLimiter($store, [
     'session_minute' => (int)(getenv('COACH_SESSION_PER_MINUTE') ?: 6),
     'session_day' => (int)(getenv('COACH_SESSION_PER_DAY') ?: 80),
     'ip_minute' => (int)(getenv('COACH_IP_PER_MINUTE') ?: 30),
     'inflight' => (int)(getenv('COACH_GLOBAL_INFLIGHT') ?: 2)
-]);
+], null, $providerTimeout + COACH_SLOT_LEASE_MARGIN_SECONDS);
 $decision = $limiter->admit($sessionKey, $ipKey, $now);
 if (!$decision['ok']) {
+    if (!empty($decision['storage'])) {
+        // M4.3.1.1 P1-C: an unusable store denies admission outright — never
+        // fabricated counters, never a provider call.
+        send(503, [
+            'message' => 'Coach Pip is resting for a moment. Offline hints, lessons and board analysis still work.',
+            'mode' => 'error',
+            'context_id' => '',
+            'schema_version' => 1
+        ]);
+    }
     // Accurate, window-bounded retry hints (M4.3.1.1 P2-H): a day quota may
     // legitimately suggest hours, a minute quota never more than 60s.
     $retryAfter = max(1, min(86400, (int)($decision['retry_after'] ?? 1)));
@@ -176,7 +199,9 @@ if ($config['api_key'] === '' || $config['model'] === '') {
     ]);
 }
 
-$timeout = AppConfig::openrouterTimeout() ?: OpenRouterClient::DEFAULT_TIMEOUT_SECONDS;
+// Aligned deadline reuse: the provider construction consumes the same
+// clamped effective timeout that sized the lease and the wall clock above.
+$timeout = $providerTimeout;
 // Test-only transport seam: this endpoint is already production-gated to 403
 // above, so in the development environment an operator may point
 // CHESSTUTOR_TEST_TRANSPORT at a PHP file returning a callable transport
@@ -193,9 +218,21 @@ if (is_string($testTransport) && $testTransport !== '' && is_file($testTransport
 $provider = new OpenRouterProvider($config['api_key'], $config['model'], $timeout, $transport);
 
 // Global provider concurrency cap (M4.3.1): reserved BEFORE the call,
-// released in the finally below; an abandoned reservation self-expires
-// after 60s inside the store. Saturation is a typed 429, never a queue.
-$inflight = $limiter->reserveProviderSlot();
+// released in the finally below; an abandoned reservation self-expires with
+// the lease sized from the effective provider deadline (M4.3.1.1 P1-D), so
+// a live long request never loses its own reservation. Saturation is a
+// typed 429, never a queue; a store that cannot persist the slot denies.
+try {
+    $inflight = $limiter->reserveProviderSlot();
+} catch (QuotaStoreException $error) {
+    error_log('[chess-tutor] slot reservation failed: ' . $error->getMessage());
+    send(503, [
+        'message' => 'Coach Pip is resting for a moment. Offline hints, lessons and board analysis still work.',
+        'mode' => 'error',
+        'context_id' => '',
+        'schema_version' => 1
+    ]);
+}
 if ($inflight === null) {
     send(429, [
         'message' => 'The coach is with another student right now — please try again in a moment.',
@@ -208,7 +245,7 @@ if ($inflight === null) {
 
 // Every exit path (send() exits the process; exit skips finally blocks)
 // releases the reservation via shutdown; an abandoned worker's reservation
-// still self-expires after 60s inside the store.
+// still self-expires with the deadline-sized lease inside the store.
 register_shutdown_function(fn() => $limiter->releaseProviderSlot($inflight));
 
 try {

@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/../OpenRouterClient.php';
 require_once __DIR__ . '/TutorProvider.php';
 require_once __DIR__ . '/TutorProviderException.php';
 
@@ -29,12 +30,19 @@ final class OpenRouterProvider implements TutorProvider
     public function __construct(
         private readonly string $key,
         private readonly string $model,
-        private readonly int $timeoutSeconds,
+        int $timeoutSeconds,
         ?callable $transport = null
     ) {
+        // Aligned deadlines (M4.3.1.1 P1-D): the transport runs at most as
+        // long as the effective deadline the endpoint used to size the PHP
+        // wall clock and the in-flight lease.
+        $this->timeoutSeconds = max(OpenRouterClient::MIN_TIMEOUT_SECONDS,
+            min(OpenRouterClient::MAX_TIMEOUT_SECONDS, $timeoutSeconds));
         // Production gets the real cURL transport; tests inject a fake.
         $this->transport = $transport ?? $this->defaultTransport();
     }
+
+    private readonly int $timeoutSeconds;
 
     /** @return callable(string $url, string $body, array<int, string> $headers, int $timeout): TutorHttpResult */
     private function defaultTransport(): callable

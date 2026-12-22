@@ -285,6 +285,23 @@ fi
 rm -f "$HEADERS"
 stop_server
 
+echo "== coach storage failure fails closed (M4.3.1.1 P1-C) =="
+# Point the governance store at an impossible path (a regular file as its
+# parent directory): admission must deny with a safe 503 JSON envelope —
+# never fabricated counters, never a provider call.
+BLOCKER=$(mktemp)
+CHESSTUTOR_QUOTA_DIR="${BLOCKER}/quota" COACH_SESSION_PER_MINUTE=500 COACH_IP_PER_MINUTE=500 APP_ENV=development php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
+SERVER_PID=$!
+for _ in $(seq 1 50); do
+  curl -s -o /dev/null "$BASE/" && break
+  sleep 0.1
+done
+expect_body "storage: an unusable quota store denies with a safe 503 envelope" 503 'resting for a moment' \
+  -X POST -H 'Content-Type: application/json' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
+rm -f "$BLOCKER"
+stop_server
+
 COACH_SESSION_PER_MINUTE=500 COACH_IP_PER_MINUTE=500 start_server production
 expect "billable endpoint is denied outside development" 403 \
   -X POST -H 'Content-Type: application/json' -d "$VALID_BODY" "$BASE/api/tutor.php"

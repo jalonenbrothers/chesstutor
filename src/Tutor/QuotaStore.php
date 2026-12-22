@@ -6,6 +6,10 @@ declare(strict_types=1);
  * outside the web root: one JSON document per bucket key, every read-modify-
  * write under an exclusive flock, so admission decisions can never overspend
  * even with concurrent requests. No external services, no framework.
+ *
+ * Storage faults raise QuotaStoreException instead of fabricating counters:
+ * every path must fail closed (M4.3.1.1 P1-C) — a request is denied, and a
+ * slot is never handed out that was not persisted.
  * @see docs/M4_3_THREAT_MODEL_AND_API_POLICY.md
  */
 interface QuotaStore
@@ -45,10 +49,16 @@ final class FileQuotaStore implements QuotaStore
     public function increment(string $bucket, string $key, int $windowSeconds, int $now): array
     {
         return $this->locked($this->fileFor($bucket, $key), function (array $entry) use ($windowSeconds, $now): array {
-            if ($now - (int)($entry['window_start'] ?? 0) >= $windowSeconds) {
+            if ($entry === []) {
+                $entry = ['count' => 0, 'window_start' => $now]; // fresh file: legitimate seed
+            }
+            if (!is_int($entry['count']) || !is_int($entry['window_start'])) {
+                throw new QuotaStoreException('malformed bucket payload');
+            }
+            if ($now - $entry['window_start'] >= $windowSeconds) {
                 $entry = ['count' => 0, 'window_start' => $now];
             }
-            $entry['count'] = (int)($entry['count'] ?? 0) + 1;
+            $entry['count'] = $entry['count'] + 1;
             return $entry;
         });
     }
@@ -64,15 +74,21 @@ final class FileQuotaStore implements QuotaStore
             }
             return $slots;
         });
+        // Only a reservation the locked write actually persisted may be used.
         return isset($slots[$id]) ? $id : null;
     }
 
     public function releaseSlot(string $bucket, string $slotId, int $now): void
     {
-        $this->locked($this->fileFor($bucket, '__slots'), function (array $slots) use ($slotId): array {
-            unset($slots[$slotId]);
-            return $slots;
-        });
+        // Best effort by design: an abandoned reservation self-expires via
+        // the stale window, so a failing release must never break a response.
+        try {
+            $this->locked($this->fileFor($bucket, '__slots'), function (array $slots) use ($slotId): array {
+                unset($slots[$slotId]);
+                return $slots;
+            });
+        } catch (QuotaStoreException) { // lease staleness is the backstop
+        }
     }
 
     /** Drop bucket files idle past the retention bound (privacy retention).
@@ -91,44 +107,86 @@ final class FileQuotaStore implements QuotaStore
         }
     }
 
+    /** @return string path of the bucket-key file (diagnostics/tests) */
+    public function bucketFilePath(string $bucket, string $key): string
+    {
+        return $this->fileFor($bucket, $key);
+    }
+
     /** @return string path of the bucket-key file */
     private function fileFor(string $bucket, string $key): string
     {
         $dir = $this->baseDir . '/' . preg_replace('/[^a-z_]/', '', strtolower($bucket));
-        if (!is_dir($dir)) {
-            @mkdir($dir, 0770, true);
-        }
         return $dir . '/' . hash('sha256', $key) . '.json';
     }
 
     /**
      * Atomic read-modify-write under an exclusive lock. The stored value is
      * JSON; the callback receives the decoded array and returns the new one.
+     * Every storage fault raises QuotaStoreException — fabricated fallbacks
+     * that look like success are exactly the hole M4.3.1.1 P1-C closes: an
+     * unreadable, corrupt or unwritable store must DENY, never admit.
+     *
+     * A fresh (empty) file decodes to [] before the first write; a non-empty
+     * undecodable payload is corruption and throws instead of being silently
+     * re-initialized as an empty bucket.
      * @template T
      * @param callable(array<string, mixed>): array $mutate
      * @return array the mutated entry (or the callback's structured result)
      */
     private function locked(string $file, callable $mutate): array
     {
-        $handle = fopen($file, 'c+');
-        if ($handle === false) {
-            return ['count' => 1, 'window_start' => PHP_INT_MAX]; // fail closed: no store, no admission
-        }
+        $handle = $this->openLocked($file);
         try {
-            flock($handle, LOCK_EX);
-            $raw = stream_get_contents($handle) ?: '';
-            $entry = json_decode($raw, true);
-            if (!is_array($entry)) {
-                $entry = [];
+            if (!rewind($handle)) {
+                throw new QuotaStoreException("quota seek failed: {$file}");
+            }
+            $raw = stream_get_contents($handle);
+            if ($raw === false) {
+                throw new QuotaStoreException("quota read failed: {$file}");
+            }
+            if (trim($raw) === '') {
+                $entry = []; // first use of this bucket file
+            } else {
+                $entry = json_decode($raw, true, 16);
+                if (!is_array($entry)) {
+                    throw new QuotaStoreException("corrupt quota store: {$file}");
+                }
             }
             $result = $mutate($entry);
-            ftruncate($handle, 0);
-            rewind($handle);
-            fwrite($handle, json_encode($result, JSON_THROW_ON_ERROR));
+            $encoded = json_encode($result, JSON_THROW_ON_ERROR);
+            if (!ftruncate($handle, 0) || !rewind($handle)) {
+                throw new QuotaStoreException("quota truncate failed: {$file}");
+            }
+            $written = fwrite($handle, $encoded);
+            if ($written === false || $written !== strlen($encoded)) {
+                throw new QuotaStoreException("quota write failed: {$file}");
+            }
+            if (!fflush($handle)) {
+                throw new QuotaStoreException("quota flush failed: {$file}");
+            }
             return $result;
         } finally {
-            flock($handle, LOCK_UN);
-            fclose($handle);
+            @flock($handle, LOCK_UN);
+            @fclose($handle);
         }
+    }
+
+    /** Open (creating directories/file) and exclusively lock the bucket file. */
+    private function openLocked(string $file)
+    {
+        $dir = dirname($file);
+        if (!is_dir($dir) && !@mkdir($dir, 0770, true) && !is_dir($dir)) {
+            throw new QuotaStoreException("quota dir unavailable: {$dir}");
+        }
+        $handle = @fopen($file, 'c+');
+        if ($handle === false) {
+            throw new QuotaStoreException("quota file unavailable: {$file}");
+        }
+        if (!flock($handle, LOCK_EX)) {
+            @fclose($handle);
+            throw new QuotaStoreException("quota lock failed: {$file}");
+        }
+        return $handle;
     }
 }

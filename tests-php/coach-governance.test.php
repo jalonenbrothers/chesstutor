@@ -8,6 +8,7 @@ declare(strict_types=1);
  */
 
 require_once __DIR__ . '/../src/Tutor/CoachAccessPolicy.php';
+require_once __DIR__ . '/../src/Tutor/QuotaStoreException.php';
 require_once __DIR__ . '/../src/Tutor/QuotaStore.php';
 require_once __DIR__ . '/../src/Tutor/RateLimiter.php';
 
@@ -17,14 +18,14 @@ function tempStore(): FileQuotaStore
     return new FileQuotaStore($dir);
 }
 
-function limiter(QuotaStore $store, array $overrides = []): RateLimiter
+function limiter(QuotaStore $store, array $overrides = [], int $slotLease = RateLimiter::DEFAULT_SLOT_LEASE_SECONDS): RateLimiter
 {
     return new RateLimiter($store, $overrides + [
         'session_minute' => 3,
         'session_day' => 5,
         'ip_minute' => 4,
         'inflight' => 2
-    ]);
+    ], null, $slotLease);
 }
 
 t('quota buckets count atomically and roll over with the window', function () {
@@ -75,16 +76,97 @@ t('the per-day session cap is independent of the per-minute cap', function () {
 
 t('in-flight reservations cap concurrency, release, and self-expire when crashed', function () {
     $store = tempStore();
-    $limit = limiter($store);
+    $limit = limiter($store, [], 130); // deadline-sized default lease
     $slot1 = $limit->reserveProviderSlot(1000);
     $slot2 = $limit->reserveProviderSlot(1001);
     check($slot1 !== null && $slot2 !== null, 'both concurrency slots admit');
     check($limit->reserveProviderSlot(1002) === null, 'third concurrent call is refused');
-    $limit->releaseProviderSlot($slot1, 1003);
-    check($limit->reserveProviderSlot(1004) !== null, 'released slot is reusable');
-    // crash simulation: slot2 never released
-    check($limit->reserveProviderSlot(1060) === null, 'stale reservation still holds within the window');
-    check($limit->reserveProviderSlot(2062) !== null, 'stale reservation self-expires after 60s');
+    // Deadline alignment (P1-D): two live requests still running past the
+    // OLD hard-coded 60s lease keep their reservations — the concurrency
+    // cap must hold for requests as long as the provider deadline allows.
+    check($limit->reserveProviderSlot(1059) === null,
+        'a live long request keeps its reservation at t+59s');
+    check($limit->reserveProviderSlot(1099) === null,
+        'reservations last up to the deadline-sized lease');
+    $limit->releaseProviderSlot($slot1, 1100);
+    check($limit->reserveProviderSlot(1101) !== null, 'released slot is reusable');
+    // crash simulation: slot2 never released; its lease expires at t=1131
+    check($limit->reserveProviderSlot(1130) === null, 'an abandoned reservation still holds within the lease');
+    check($limit->reserveProviderSlot(1131) !== null, 'an abandoned reservation self-expires at the lease');
+});
+
+t('the in-flight lease is injectable and honours the configured provider deadline (P1-D)', function () {
+    $store = tempStore();
+    $lease5 = limiter($store, [], 5);
+    check($lease5->reserveProviderSlot(0) !== null, 'reserves with a 5s lease');
+    check($lease5->reserveProviderSlot(1) !== null, 'second slot within the lease');
+    check($lease5->reserveProviderSlot(4) === null, 'reservations hold until genuine lease expiry');
+    check($lease5->reserveProviderSlot(6) !== null, 'expired reservations self-expire');
+    // an explicitly oversized misconfiguration is clamped at the endpoint,
+    // the limiter itself only honours what it is given.
+    $leaseLong = limiter($store, [], 120 + 10);
+    $leaseLong->reserveProviderSlot(2000);
+    $leaseLong->reserveProviderSlot(2001);
+    check($leaseLong->reserveProviderSlot(2110) === null,
+        'a maximum-deadline lease holds a live request past 60s');
+});
+
+t('storage failures deny admission instead of fabricating counters (P1-C)', function () {
+    // A nonexistent path under a regular FILE as its parent: mkdir() cannot
+    // succeed, every open fails.
+    $blocker = sys_get_temp_dir() . '/chesstutor-block-' . bin2hex(random_bytes(4));
+    file_put_contents($blocker, 'not a directory');
+    try {
+        $denied = new RateLimiter(new FileQuotaStore($blocker . '/quota'), ['session_minute' => 5]);
+        $decision = $denied->admit('s', 'i', 1000);
+        check($decision['ok'] === false, 'an unusable store denies admission');
+        check(($decision['reason'] ?? '') === 'storage', 'the denial is typed as storage');
+        check(!empty($decision['storage']), 'storage denials are distinguishable from quota denials');
+    } finally {
+        @unlink($blocker);
+    }
+});
+
+t('corrupt quota payloads deny instead of reinitializing an empty bucket (P1-C)', function () {
+    $store = tempStore();
+    // Write garbage where the session_day bucket for this key lives.
+    $file = $store->bucketFilePath('session_day', 'key-x');
+    mkdir(dirname($file), 0777, true);
+    file_put_contents($file, '{"count": 3, "window_start": "corrupted');
+    check(file_get_contents($file) !== false, 'corruption planted');
+    $limit = limiter($store);
+    $decision = $limit->admit('key-x', 'irrelevant', 1000);
+    check($decision['ok'] === false, 'corrupt store data cannot admit');
+    check(($decision['reason'] ?? '') === 'storage', 'corruption is a typed storage failure');
+});
+
+t('a slot is never granted when the store cannot persist it (P1-C)', function () {
+    $blocker = sys_get_temp_dir() . '/chesstutor-block-' . bin2hex(random_bytes(4));
+    file_put_contents($blocker, 'not a directory');
+    try {
+        $denied = new RateLimiter(new FileQuotaStore($blocker . '/quota'), ['inflight' => 2]);
+        $caught = false;
+        try {
+            $denied->reserveProviderSlot();
+        } catch (QuotaStoreException) {
+            $caught = true;
+        }
+        check($caught, 'slot reservation against a broken store raises the typed failure');
+    } finally {
+        @unlink($blocker);
+    }
+    $working = limiter(tempStore(), ['inflight' => 1]);
+    $slot = $working->reserveProviderSlot(0);
+    check($slot !== null, 'a persisted slot is granted');
+    check($working->reserveProviderSlot(1) === null, 'the persisted slot is genuinely held');
+    $working->releaseProviderSlot($slot, 2); // best-effort release never throws
+    check(true, 'release is silently best-effort');
+});
+
+t('a fresh bucket file seeds cleanly; only corrupt non-empty payloads fail (P1-C)', function () {
+    $store = tempStore();
+    $first = $store->increment('session_minute', 'fresh', 60, 10);
+    check($first === ['count' => 1, 'window_start' => 10], 'first increment seeds the bucket');
 });
 
 t('origin policy: exact match required, referer fallback, non-browser clients admitted', function () {

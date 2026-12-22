@@ -27,8 +27,8 @@ final class TutorHttpResult
 final class OpenRouterClient
 {
     public const DEFAULT_TIMEOUT_SECONDS = 55;
-    private const MAX_TIMEOUT_SECONDS = 120;
-    private const MIN_TIMEOUT_SECONDS = 5;
+    public const MAX_TIMEOUT_SECONDS = 120;
+    public const MIN_TIMEOUT_SECONDS = 5;
     /** Visible-answer budget, kept from the M3 review. */
     private const MAX_TOKENS = 320;
     /**
