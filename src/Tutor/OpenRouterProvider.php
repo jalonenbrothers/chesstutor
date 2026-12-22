@@ -4,15 +4,27 @@ declare(strict_types=1);
 require_once __DIR__ . '/../OpenRouterClient.php';
 require_once __DIR__ . '/TutorProvider.php';
 require_once __DIR__ . '/TutorProviderException.php';
+require_once __DIR__ . '/TutorProviderResult.php';
 
 /**
  * OpenRouter-backed tutor provider. Mirrors the request through a strict
  * json_schema (with require_parameters so auto-routing only picks compliant
  * endpoints) and decodes the structured answer. Anything the provider says
  * beyond the schema is discarded server-side by TutorReplyValidator.
+ *
+ * M4.3.2: the result also carries the provider-reported usage, finish
+ * reason, answering model id and latency so the endpoint can settle its
+ * budget reservation. Usage is validated: absent, malformed or implausibly
+ * large provider totals surface as null and settlement then conservatively
+ * retains the worst-case reserve.
  */
 final class OpenRouterProvider implements TutorProvider
 {
+    /**
+     * Provider-reported usage above this bound is treated as untrusted and
+     * discarded (conservative worst-case settlement takes over).
+     */
+    public const MAX_TRUSTED_USAGE_TOKENS = 2000000;
     /**
      * Output budgets for hybrid reasoning models. Reasoning tokens count
      * against the total, and router routes (Together, Wafer, …) may IGNORE
@@ -73,9 +85,8 @@ final class OpenRouterProvider implements TutorProvider
     /**
      * @param array<int, array{role: string, content: string}> $messages
      * @param array<string, mixed> $replySchema
-     * @return array<string, mixed>
      */
-    public function complete(array $messages, array $replySchema): array
+    public function completeResult(array $messages, array $replySchema): TutorProviderResult
     {
         $payload = json_encode([
             'model' => $this->model,
@@ -104,12 +115,14 @@ final class OpenRouterProvider implements TutorProvider
             'X-Title: Little Grandmaster (local prototype)'
         ];
 
+        $startedAt = microtime(true);
         $response = ($this->transport)(
             'https://openrouter.ai/api/v1/chat/completions',
             $payload,
             $headers,
             $this->timeoutSeconds
         );
+        $latencyMs = (int)max(0, round((microtime(true) - $startedAt) * 1000));
 
         if ($response->curlError === CURLE_OPERATION_TIMEDOUT) {
             throw new TutorProviderException(
@@ -145,6 +158,12 @@ final class OpenRouterProvider implements TutorProvider
         } catch (JsonException $e) {
             throw new TutorProviderException(TutorProviderException::CODE_BAD_RESPONSE, 502, 'Malformed provider JSON.');
         }
+        // M4.3.2 usage capture: only well-formed, plausible provider totals
+        // are trusted; anything else is null and settled conservatively.
+        $model = $decoded['model'] ?? null;
+        $usage = $decoded['usage']['total_tokens'] ?? null;
+        $usageTokens = (is_int($usage) && $usage >= 0 && $usage <= self::MAX_TRUSTED_USAGE_TOKENS)
+            ? $usage : null;
         $content = $decoded['choices'][0]['message']['content'] ?? null;
         $finishReason = $decoded['choices'][0]['finish_reason'] ?? null;
         if (!is_string($content) || $content === '') {
@@ -178,6 +197,23 @@ final class OpenRouterProvider implements TutorProvider
                     . substr($content, 0, 500)
             );
         }
-        return $reply;
+        return new TutorProviderResult(
+            $reply,
+            $usageTokens,
+            is_string($finishReason) ? $finishReason : null,
+            is_string($model) ? $model : null,
+            $latencyMs
+        );
+    }
+
+    /**
+     * Compatibility adapter: plain-reply view for callers/tests that only
+     * need the decoded reply (never returns after a provider failure —
+     * failures throw, as they always have).
+     * @return array<string, mixed>
+     */
+    public function complete(array $messages, array $replySchema): array
+    {
+        return $this->completeResult($messages, $replySchema)->reply ?? [];
     }
 }

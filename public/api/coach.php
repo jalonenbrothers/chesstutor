@@ -15,6 +15,9 @@ require_once dirname(__DIR__, 2) . '/src/Tutor/TutorProviderException.php';
 require_once dirname(__DIR__, 2) . '/src/OpenRouterClient.php';
 require_once dirname(__DIR__, 2) . '/src/Tutor/TutorService.php';
 require_once dirname(__DIR__, 2) . '/src/Tutor/OpenRouterProvider.php';
+require_once dirname(__DIR__, 2) . '/src/Tutor/TutorProviderResult.php';
+require_once dirname(__DIR__, 2) . '/src/Tutor/BudgetConfig.php';
+require_once dirname(__DIR__, 2) . '/src/Tutor/BudgetLedger.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -217,14 +220,88 @@ if (is_string($testTransport) && $testTransport !== '' && is_file($testTransport
 }
 $provider = new OpenRouterProvider($config['api_key'], $config['model'], $timeout, $transport);
 
+// ---------------------------------------------------------------------------
+// M4.3.2 spending governance: a model call happens only when the atomic
+// worst-case budget has been reserved. Reservation order: global daily
+// tokens, then global daily request count, then the concurrency slot — each
+// denial releases everything reserved before it, so no booking leaks. All
+// limits are trusted server configuration; the browser is never consulted.
+// ---------------------------------------------------------------------------
+$budget = BudgetConfig::fromEnv();
+if ($budget === null) {
+    // Invalid configuration fails closed: no call is made, the user is not
+    // told configuration details, offline play stays unaffected.
+    error_log('[chess-tutor] budget configuration is invalid; provider calls denied');
+    send(500, [
+        'message' => 'The AI coach could not respond. Please try again later.',
+        'mode' => 'error',
+        'context_id' => '',
+        'schema_version' => 1
+    ]);
+}
+$ledger = new FileBudgetLedger($quotaDir);
+$budgetLease = $providerTimeout + COACH_SLOT_LEASE_MARGIN_SECONDS;
+
+$tokenReservation = $ledger->reserve(
+    'global',
+    'tokens',
+    $budget->worstCaseTokensPerRequest,
+    $budget->globalDailyTokens,
+    $now,
+    $budgetLease
+);
+if ($tokenReservation['reason'] === 'storage') {
+    send(503, [
+        'message' => 'Coach Pip is resting for a moment. Offline hints, lessons and board analysis still work.',
+        'mode' => 'error',
+        'context_id' => '',
+        'schema_version' => 1
+    ]);
+}
+if ($tokenReservation['id'] === null) {
+    $retryAfter = max(1, min(86400, (int)($tokenReservation['retry_after'] ?? 86400)));
+    header("Retry-After: {$retryAfter}");
+    send(429, [
+        'message' => "The coach has used up today\u{2019}s AI thinking time. Offline hints, lessons and analysis still work \u{2014} more AI answers unlock tomorrow!",
+        'mode' => 'error',
+        'context_id' => '',
+        'schema_version' => 1,
+        'retry_after_seconds' => $retryAfter
+    ]);
+}
+$requestReservation = $ledger->reserve('global', 'requests', 1, $budget->globalDailyRequests, $now, $budgetLease);
+if ($requestReservation['reason'] === 'storage') {
+    $ledger->release('global', 'tokens', $tokenReservation['id'], $now);
+    send(503, [
+        'message' => 'Coach Pip is resting for a moment. Offline hints, lessons and board analysis still work.',
+        'mode' => 'error',
+        'context_id' => '',
+        'schema_version' => 1
+    ]);
+}
+if ($requestReservation['id'] === null) {
+    $ledger->release('global', 'tokens', $tokenReservation['id'], $now);
+    $retryAfter = max(1, min(86400, (int)($requestReservation['retry_after'] ?? 86400)));
+    header("Retry-After: {$retryAfter}");
+    send(429, [
+        'message' => "The coach has answered as many questions as it may today. Offline hints, lessons and analysis still work \u{2014} see you tomorrow!",
+        'mode' => 'error',
+        'context_id' => '',
+        'schema_version' => 1,
+        'retry_after_seconds' => $retryAfter
+    ]);
+}
+
 // Global provider concurrency cap (M4.3.1): reserved BEFORE the call,
-// released in the finally below; an abandoned reservation self-expires with
+// released via shutdown below; an abandoned reservation self-expires with
 // the lease sized from the effective provider deadline (M4.3.1.1 P1-D), so
 // a live long request never loses its own reservation. Saturation is a
 // typed 429, never a queue; a store that cannot persist the slot denies.
 try {
     $inflight = $limiter->reserveProviderSlot();
 } catch (QuotaStoreException $error) {
+    $ledger->release('global', 'requests', $requestReservation['id'], $now);
+    $ledger->release('global', 'tokens', $tokenReservation['id'], $now);
     error_log('[chess-tutor] slot reservation failed: ' . $error->getMessage());
     send(503, [
         'message' => 'Coach Pip is resting for a moment. Offline hints, lessons and board analysis still work.',
@@ -234,6 +311,9 @@ try {
     ]);
 }
 if ($inflight === null) {
+    // Downstream denial releases every earlier booking unused.
+    $ledger->release('global', 'requests', $requestReservation['id'], $now);
+    $ledger->release('global', 'tokens', $tokenReservation['id'], $now);
     send(429, [
         'message' => 'The coach is with another student right now — please try again in a moment.',
         'mode' => 'error',
@@ -246,13 +326,34 @@ if ($inflight === null) {
 // Every exit path (send() exits the process; exit skips finally blocks)
 // releases the reservation via shutdown; an abandoned worker's reservation
 // still self-expires with the deadline-sized lease inside the store.
-register_shutdown_function(fn() => $limiter->releaseProviderSlot($inflight));
+register_shutdown_function(function () use ($limiter, $inflight) {
+    $limiter->releaseProviderSlot($inflight);
+});
 
 try {
     $service = new TutorService($provider);
-    send(200, $service->coach($request['context']));
+    $result = $service->coachWithUsage($request['context']);
+    // Settlement (M4.3.2): charge the validated provider usage when known
+    // and plausible, the conservative reserved worst case otherwise (null
+    // usage — timeouts, unreachable providers, fallbacks — never refunds a
+    // possibly billable attempt). Request count always settles exactly 1.
+    $ledger->settle('global', 'tokens', $tokenReservation['id'],
+        $result['usage_tokens'], $budget->worstCaseTokensPerRequest, time());
+    $ledger->settle('global', 'requests', $requestReservation['id'], 1, 1, time());
+    send(200, $result['reply']);
 } catch (TutorProviderException $error) {
     error_log('[chess-tutor] provider error ' . $error->errorCode . ': ' . $error->getMessage());
+    if (str_starts_with($error->errorCode, 'context_')) {
+        // Rejected before the provider was contacted: uncharged release.
+        $ledger->release('global', 'requests', $requestReservation['id'], time());
+        $ledger->release('global', 'tokens', $tokenReservation['id'], time());
+    } else {
+        // The attempt may still have been billable upstream: conservative
+        // worst-case settlement, never a silent refund.
+        $ledger->settle('global', 'tokens', $tokenReservation['id'],
+            null, $budget->worstCaseTokensPerRequest, time());
+        $ledger->settle('global', 'requests', $requestReservation['id'], 1, 1, time());
+    }
     send(
         $error->httpStatus >= 400 && $error->httpStatus < 600 ? $error->httpStatus : 502,
         [
@@ -264,6 +365,10 @@ try {
     );
 } catch (Throwable $error) {
     error_log('[chess-tutor] coach failed: ' . get_class($error) . ': ' . $error->getMessage());
+    // Unknown failure after the attempt began: conservative settlement.
+    $ledger->settle('global', 'tokens', $tokenReservation['id'],
+        null, $budget->worstCaseTokensPerRequest, time());
+    $ledger->settle('global', 'requests', $requestReservation['id'], 1, 1, time());
     send(500, [
         'message' => 'The AI tutor could not respond. Please try again later.',
         'mode' => 'error',

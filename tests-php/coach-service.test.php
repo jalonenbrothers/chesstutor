@@ -34,10 +34,10 @@ final class FakeProvider implements TutorProvider
     {
     }
 
-    public function complete(array $messages, array $replySchema): array
+    public function completeResult(array $messages, array $replySchema): TutorProviderResult
     {
         $behaviour = $this->behaviour;
-        return $behaviour($messages, $replySchema, $this);
+        return TutorProviderResult::fromReply($behaviour($messages, $replySchema, $this));
     }
 }
 

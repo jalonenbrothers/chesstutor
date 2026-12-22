@@ -34,6 +34,13 @@ return function (string $url, string $body, array $headers, int $timeout): Tutor
         'question_id' => '',
         'next_action' => empty($moves) ? 'keep_exploring' : 'look_for_threat'
     ]);
-    $content = json_encode(['choices' => [['message' => ['content' => $reply]]]]);
+    // M4.3.2: report a plausible small usage total so budget settlement in
+    // the smoke run exercises the charge-actual path (null usage in unit
+    // tests covers the conservative worst-case retention instead).
+    $content = json_encode([
+        'model' => 'fake/offline-transport',
+        'choices' => [['message' => ['content' => $reply], 'finish_reason' => 'stop']],
+        'usage' => ['total_tokens' => 320]
+    ]);
     return new TutorHttpResult(true, 200, $content);
 };

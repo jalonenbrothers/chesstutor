@@ -22,7 +22,7 @@ export CHESSTUTOR_QUOTA_DIR="$SMOKE_QUOTA_DIR"
 cleanup() {
   local exit_code=$?
   stop_server 2>/dev/null
-  rm -rf "$SMOKE_QUOTA_DIR"
+  rm -rf "$SMOKE_QUOTA_DIR" "$SMOKE_QUOTA_DIR"-*
   return $exit_code
 }
 trap cleanup EXIT
@@ -148,6 +148,46 @@ expect_body "coach: offline fake renders the requested position's own facts (nev
   -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
 expect_body "coach: engine-line context renders its advisory move through the validated id" 200 'One possible move to consider is' \
   -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/lesson-with-engine-metadata.json" "$BASE/api/coach.php"
+stop_server
+
+echo "== coach spending budgets (M4.3.2) =="
+# Configured key + offline transport, so every admission below reaches a
+# REAL reservation decision with zero network calls: the global daily
+# request cap, the worst-case token cap, and fail-closed budget config.
+# Each scene gets a fresh governance store (the daily budget is global,
+# so later scenes must not inherit earlier spending).
+start_budget_server() {
+  local quota="$1"; shift
+  if [ "${COACH_GLOBAL_DAILY_REQUESTS:-}" = "" ] || [ "${COACH_GLOBAL_DAILY_TOKENS:-}" = "" ]; then
+    FAIL=$((FAIL + 1)); echo "  FAIL budget: start_budget_server requires explicit request/token caps"
+    return
+  fi
+  CHESSTUTOR_QUOTA_DIR="$quota" \
+  CHESSTUTOR_TEST_TRANSPORT="$(pwd)/tests/fixtures/fake-openrouter-transport.php" \
+  OPENROUTER_API_KEY='sk-or-dummy-key-for-tests' OPENROUTER_MODEL='dummy/model' \
+    COACH_SESSION_PER_MINUTE=500 COACH_SESSION_PER_DAY=500 COACH_IP_PER_MINUTE=500 \
+    php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
+  SERVER_PID=$!
+  for _ in $(seq 1 50); do
+    curl -s -o /dev/null "$BASE/" && break
+    sleep 0.1
+  done
+}
+COACH_GLOBAL_DAILY_REQUESTS=2 COACH_GLOBAL_DAILY_TOKENS=100000 start_budget_server "${SMOKE_QUOTA_DIR}-budget-reqcap"
+expect_body "budget: a reserved admission answers through the offline provider boundary" 200 'White to move.' \
+  -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
+expect_body "budget: the second daily request still fits the exact cap" 200 'White to move.' \
+  -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
+expect_body "budget: the daily request cap denies as a safe, distinguishable 429" 429 'as many questions as it may today' \
+  -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
+stop_server
+COACH_GLOBAL_DAILY_REQUESTS=500 COACH_GLOBAL_DAILY_TOKENS=100 start_budget_server "${SMOKE_QUOTA_DIR}-budget-tokcap"
+expect_body "budget: a worst-case reservation above the daily token cap denies before any provider call" 429 'AI thinking time' \
+  -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
+stop_server
+COACH_GLOBAL_DAILY_REQUESTS=banana COACH_GLOBAL_DAILY_TOKENS=500000 start_budget_server "${SMOKE_QUOTA_DIR}-budget-invalid"
+expect "budget: an invalid budget override fails closed instead of guessing" 500 \
+  -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
 stop_server
 
 echo "== coach governance (M4.3.1) =="
