@@ -37,6 +37,17 @@ function harness({ fetchImpl, analysis = null, question = 'What should I think a
   return { controller, board, painted, sources, busyFlags, hints };
 }
 
+test('a completed source label is cleared by invalidation (P1-A)', async () => {
+  const { controller, sources } = harness({
+    fetchImpl: async (url, init) => ({ ok: true, json: async () => replyFor(JSON.parse(init.body)) })
+  });
+  await controller.explain();
+  assert.equal(sources.at(-1), 'AI-assisted explanation');
+  controller.invalidate();
+  assert.equal(sources.at(-1), null, 'invalidation must retract the old attribution');
+  assert.equal(controller.busy, false);
+});
+
 test('explain paints the AI reply with its source and toggles busy state', async () => {
   const { controller, painted, sources, busyFlags } = harness({
     fetchImpl: async (url, init) => ({ ok: true, json: async () => replyFor(JSON.parse(init.body)) })

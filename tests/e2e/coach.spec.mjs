@@ -25,6 +25,23 @@ async function delay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+test('a completed AI label is retracted when the board moves on (P1-A)', async ({ page }) => {
+  await page.goto('/');
+  await page.route(COACH, async route => {
+    await fulfillAi(route);
+  });
+  await page.click('#coach-explain');
+  await expect(page.locator('#coach-source')).toContainText('AI-assisted explanation');
+  await typeMove(page, 'e4');
+  await expect(page.locator('#coach-message')).toContainText('You played e4');
+  await expect(page.locator('#coach-source')).toBeHidden();
+  // mode switch and review retraction as well
+  await page.click('#coach-explain');
+  await expect(page.locator('#coach-source')).toBeVisible();
+  await page.selectOption('#mode', 'lesson');
+  await expect(page.locator('#coach-source')).toBeHidden();
+});
+
 test('Explain paints an AI-assisted answer and never changes the game', async ({ page }) => {
   await page.goto('/');
   const before = await state(page);

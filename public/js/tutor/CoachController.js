@@ -41,21 +41,27 @@ export class CoachController {
     this.#abort = null;
     this.#hintKey = null;
     this.#hintLevel = 0;
+    this.#labelled = false;
   }
 
   #seq;
   #abort;
   #hintKey;
   #hintLevel;
+  /** True once a source label has been painted for the current context. */
+  #labelled;
 
   /** Invalidate on every context change: move, undo, reset, import, mode or
-   * lesson switch, replay entry. Aborts in-flight work and releases busy. */
+   * lesson switch, replay entry. Aborts in-flight work, releases busy and
+   * retracts the previous position's source label (P1-A) — attribution for
+   * a superseded board must never outlive its context. */
   invalidate() {
     this.#seq += 1;
     this.#abort?.abort();
     this.#abort = null;
-    if (this.busy) {
+    if (this.busy || this.#labelled) {
       this.busy = false;
+      this.onSource(null);
       this.onBusy(false);
     }
   }
@@ -128,12 +134,14 @@ export class CoachController {
       if (result.ok) {
         this.onMessage(result.message);
         this.onSource(SOURCE_LABELS[result.mode] ?? SOURCE_LABELS.fallback);
+        this.#labelled = true;
         if (intent === 'hint' && hintLevel >= 2) this.onHint(hintLevel);
       } else if (result.error === 'stale' || result.error === 'invalid-state' || result.error === 'aborted') {
         return; // a newer owner already owns the message — repaint nothing
       } else {
         this.onMessage(OFFLINE_ANSWER);
         this.onSource('Tutor unavailable');
+        this.#labelled = true;
       }
     } finally {
       // Owner-only cleanup: the current request releases its own busy flag;
