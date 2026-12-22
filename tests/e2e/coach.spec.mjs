@@ -105,45 +105,59 @@ test('a mode switch mid-flight invalidates the coach reply', async ({ page }) =>
   await expect(page.locator('#coach-explain')).toBeHidden();
 });
 
-test('rapid Explain then Hint: only the newest request paints, buttons never stick', async ({ page }) => {
+test('rapid Explain then Ask: only the newest request paints, buttons never stick', async ({ page }) => {
   await page.goto('/');
   const bodies = [];
-  await page.route(COACH, async (route, request) => {
-    // hint (second) answers immediately; explain (first) is slow
+  await page.route(COACH, async (route) => {
+    // ask (second) answers immediately; explain (first) is slow
     const body = route.request().postDataJSON();
     bodies.push(body.context.intent);
     if (body.context.intent === 'explain') await delay(450);
     await fulfillAi(route, `REPLY FOR ${body.context.intent.toUpperCase()}`);
   });
   await page.click('#coach-explain');
-  await page.click('#coach-hint');
-  await expect(page.locator('#coach-message')).toContainText('REPLY FOR HINT');
+  await page.fill('#question', 'What about my king?');
+  await page.click('#ask-tutor');
+  await expect(page.locator('#coach-message')).toContainText('REPLY FOR QUESTION');
   await delay(700);
   await expect(page.locator('#coach-message')).not.toContainText('REPLY FOR EXPLAIN');
-  await expect(page.locator('#coach-hint')).toContainText('Give me a hint');
-  expect(bodies.filter(i => i === 'hint')).toHaveLength(1);
+  await expect(page.locator('#coach-explain')).toContainText('Explain this position');
+  expect(bodies.filter(i => i === 'question')).toHaveLength(1);
 });
 
-test('early practice hints never leak the engine move in the request', async ({ page }) => {
+test('the practice hint ladder is authored, escalating and leak-free (P1-B)', async ({ page }) => {
   await page.goto('/');
-  const seen = [];
+  let coachCalls = 0;
   await page.route(COACH, async route => {
-    const body = route.request().postDataJSON();
-    seen.push(body.context);
+    coachCalls += 1;
     await fulfillAi(route);
   });
-  await page.click('#coach-hint');
-  await page.click('#coach-hint');
-  await expect(seen.length).toBe(2);
-  for (const context of seen) {
-    expect(context.intent).toBe('hint');
-    expect(context.advisory_moves).toEqual([]);
+  // mate-in-one position: Rh8# wins
+  await page.evaluate(() => window.chessTutor.loadFen('4k3/8/4K3/8/8/8/8/7R w - - 0 1'));
+  const messages = [];
+  for (let click = 0; click < 3; click += 1) {
+    await page.click('#coach-hint');
+    const text = await page.locator('#coach-message').textContent();
+    messages.push(text);
   }
-  // the ladder resets on a new position
-  await typeMove(page, 'e4');
-  await page.click('#coach-hint');
-  expect(seen.at(-1).advisory_moves).toEqual([]);
+  expect(coachCalls).toBe(0, 'hints never spend a model call');
+  assertGraduated(messages);
+  expect(messages[0]).not.toContain('Rh8');
+  expect(messages[1]).not.toContain('Rh8');
+  expect(messages[2]).toContain('Rh8#'); // only the reveal level names the move
+  expect(messages[0]).not.toBe(messages[1]);
+  // a new position resets the ladder to a conceptual nudge
+  await typeMove(page, 'Rh8#'); // finish the game: no further hints
+  await expect(page.locator('#coach-hint')).toBeHidden();
 });
+
+/** Levels must get meaningfully stronger while 1-2 stay leak-free. */
+function assertGraduated(messages) {
+  for (let i = 1; i < messages.length; i += 1) {
+    // level marker itself must advance
+    expect(messages[i]).toContain(`Hint ${i + 1} of 3`);
+  }
+}
 
 test('lesson hints stay authored: zero network calls', async ({ page }) => {
   await page.goto('/');

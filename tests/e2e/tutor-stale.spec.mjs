@@ -2,72 +2,99 @@ import { test, expect } from '@playwright/test';
 import { state, typeMove } from './harness.mjs';
 
 /**
- * M1.5 P1 regressions: delayed or failing /api/tutor.php replies may never
- * repaint coaching after a move, undo, mode change — not even when undoing
- * lands on the identical FEN the request was made for.
+ * M4.2.1 P1-C: the free "Ask the tutor" flow rides the validated coach
+ * contract (/api/coach.php, structured replies only) — never the legacy
+ * unstructured tutor route. Stale question replies may never repaint the
+ * coach message, not even after undoing back to the identical FEN.
  */
+
+const COACH = '**/api/coach.php';
+
+async function fulfillAi(route, message = 'STALE QUESTION REPLY') {
+  const body = route.request().postDataJSON();
+  await route.fulfill({
+    json: { message, mode: 'ai', context_id: body.context.context_id, schema_version: 1 }
+  });
+}
+
 async function delay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-test('a delayed success reply cannot replace coaching after a move', async ({ page }) => {
+test('a typed question goes through the coach contract and cannot alter the board', async ({ page }) => {
   await page.goto('/');
-  await page.route('**/api/tutor.php', async route => {
-    await delay(350);
-    await route.fulfill({ json: { mode: 'setup', message: 'STALE TUTOR MESSAGE' } });
+  const before = await state(page);
+  let requested = null;
+  await page.route(COACH, async route => {
+    requested = route.request().postDataJSON();
+    await fulfillAi(route, 'MOCK ANSWER TO YOUR QUESTION');
   });
+  await page.fill('#question', 'How do I start the game?');
   await page.click('#ask-tutor');
-  await expect(page.locator('#coach-message')).toContainText('Asking the tutor…');
+  await expect(page.locator('#coach-message')).toContainText('MOCK ANSWER TO YOUR QUESTION');
+  expect(requested.context.intent).toBe('question');
+  expect(requested.context.question).toBe('How do I start the game?');
+  const after = await state(page);
+  expect(after.fen).toBe(before.fen);
+  expect(after.history).toEqual(before.history);
+});
+
+test('a delayed question reply cannot replace coaching after a move', async ({ page }) => {
+  await page.goto('/');
+  await page.route(COACH, async route => {
+    await delay(400);
+    await fulfillAi(route, 'STALE QUESTION REPLY');
+  });
+  await page.fill('#question', 'What now?');
+  await page.click('#ask-tutor');
+  await expect(page.locator('#coach-message')).toContainText('Coach Pip is thinking');
   await typeMove(page, 'e4');
   await expect(page.locator('#coach-message')).toContainText('You played e4');
   await delay(600); // let the stale response land
-  await expect(page.locator('#coach-message')).not.toContainText('STALE');
+  await expect(page.locator('#coach-message')).not.toContainText('STALE QUESTION REPLY');
   await expect(page.locator('#ask-tutor')).toBeEnabled();
-  expect((await state(page)).history.map(m => m.san)).toEqual(['e4']);
 });
 
-test('a delayed failure reply cannot write an error for a superseded position', async ({ page }) => {
+test('a delayed question failure cannot write an error for a superseded position', async ({ page }) => {
   await page.goto('/');
-  await page.route('**/api/tutor.php', async route => {
-    await delay(350);
+  await page.route(COACH, async route => {
+    await delay(400);
     await route.abort('failed');
   });
+  await page.fill('#question', 'What now?');
   await page.click('#ask-tutor');
   await typeMove(page, 'd4');
   await delay(600);
   await expect(page.locator('#coach-message')).toContainText('You played d4');
-  await expect(page.locator('#coach-message')).not.toContainText('Could not reach');
+  await expect(page.locator('#coach-message')).not.toContainText('offline right now');
   await expect(page.locator('#ask-tutor')).toBeEnabled();
 });
 
-test('undoing back to the identical FEN also invalidates the pending reply', async ({ page }) => {
+test('undoing back to the identical FEN also invalidates the pending question', async ({ page }) => {
   await page.goto('/');
   await typeMove(page, 'e4');
-  await page.route('**/api/tutor.php', async route => {
-    await delay(350);
-    await route.fulfill({ json: { mode: 'setup', message: 'STALE AFTER UNDO' } });
+  await page.route(COACH, async route => {
+    await delay(400);
+    await fulfillAi(route, 'STALE AFTER UNDO');
   });
+  await page.fill('#question', 'What now?');
   await page.click('#ask-tutor');
   await page.evaluate(() => window.chessTutor.undo()); // back to the start FEN
+  await typeMove(page, 'e4'); // the identical FEN a naive check would accept
   await delay(600);
-  await expect(page.locator('#coach-message')).not.toContainText('STALE');
-  // replaying the move restores the identical FEN a naive check would accept
-  await typeMove(page, 'e4');
-  await delay(300);
-  await expect(page.locator('#coach-message')).not.toContainText('STALE');
+  await expect(page.locator('#coach-message')).not.toContainText('STALE AFTER UNDO');
   await expect(page.locator('#coach-message')).toContainText('You played e4');
 });
 
-test('changing mode while a request is in flight discards its reply', async ({ page }) => {
+test('an empty question is refused without any request leaving the browser', async ({ page }) => {
   await page.goto('/');
-  await page.route('**/api/tutor.php', async route => {
-    await delay(350);
-    await route.fulfill({ json: { mode: 'setup', message: 'STALE MODE MESSAGE' } });
+  let calls = 0;
+  await page.route(COACH, async route => {
+    calls += 1;
+    await fulfillAi(route);
   });
+  await page.fill('#question', '   ');
   await page.click('#ask-tutor');
-  await page.selectOption('#mode', 'guided');
-  await delay(600);
-  const coach = await page.locator('#coach-message').textContent();
-  expect(coach).not.toContain('STALE');
-  expect(await page.inputValue('#mode')).toBe('guided');
+  await expect(page.locator('#coach-message')).toContainText('Type a question first');
+  expect(calls).toBe(0);
 });

@@ -1,10 +1,14 @@
 import { test, expect } from '@playwright/test';
 
 /**
- * HTTP contract of the development-gated tutor endpoint.
- * The test server runs without an OpenRouter key, so a valid request gets
- * the offline setup message. Production-mode denial (403) is covered by
- * scripts/tutor-smoke.sh, which boots its own server.
+ * HTTP contract of the development-gated legacy tutor endpoint. The learner
+ * UI no longer calls this route (M4.2.1 P1-C routes all user-facing coaching
+ * through the structured /api/coach.php contract); these tests keep the
+ * endpoint's dev-only contract honest until it is retired or brought under
+ * full public-call governance in M4.3. The test server runs without an
+ * OpenRouter key, so a valid request gets the offline setup message.
+ * Production-mode denial (403) is covered by scripts/tutor-smoke.sh, which
+ * boots its own server.
  */
 const VALID_BODY = {
   fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',

@@ -11,8 +11,23 @@ const DEFAULT_QUESTIONS = Object.freeze({
   hint: 'Give me a hint for this position.'
 });
 
-const OFFLINE_ANSWER = 'Coach Pip is offline right now. Look for checks, captures and threats first — '
-  + 'that is almost always the right order — and try out your idea on the board.';
+/** Fact kinds after which next-move coaching would be wrong. */
+const TERMINAL_FACT_KINDS = ['checkmate', 'stalemate', 'insufficient_material', 'draw'];
+
+/**
+ * Position-specific authored offline answer (M4.2.1 P2-D): rendered from the
+ * deterministic chess.js facts the request context already carries — never
+ * a generic filler line, never a second rules implementation.
+ */
+function offlineAnswer(context) {
+  const texts = (context.facts ?? []).map(fact => fact.text).slice(0, 2);
+  const terminal = (context.facts ?? []).some(fact => TERMINAL_FACT_KINDS.includes(fact.kind));
+  if (terminal) {
+    return [...texts, 'The game has finished — set up a new board to keep practising.'].join(' ');
+  }
+  const closing = 'Coach Pip is offline right now, but those facts come straight from the rules of the position. Try your idea on the board!';
+  return [...texts, closing].join(' ');
+}
 
 /**
  * Application-level request lifecycle for the AI coach (M4.2). Owns the
@@ -25,9 +40,12 @@ const OFFLINE_ANSWER = 'Coach Pip is offline right now. Look for checks, capture
  */
 export class CoachController {
   constructor({ client, getCurrentState, getAnalysis = () => null, getQuestion,
-    onMessage, onSource, onBusy, onHint = () => {} }) {
+    onMessage, onSource, onBusy, onPracticeHint }) {
     if (!client) throw new Error('CoachController requires a CoachClient transport.');
     if (typeof getCurrentState !== 'function') throw new Error('CoachController requires a live-state callback.');
+    if (typeof onPracticeHint !== 'function') {
+      throw new Error('CoachController requires an authored practice-hint renderer.');
+    }
     this.client = client;
     this.getCurrentState = getCurrentState;
     this.getAnalysis = getAnalysis;
@@ -35,7 +53,7 @@ export class CoachController {
     this.onMessage = onMessage;
     this.onSource = onSource;
     this.onBusy = onBusy;
-    this.onHint = onHint;
+    this.onPracticeHint = onPracticeHint;
     this.busy = false;
     this.#seq = 0;
     this.#abort = null;
@@ -66,19 +84,31 @@ export class CoachController {
     }
   }
 
-  /** Authored fallback request: full readout of the current position. */
+  /** Authored request: a full model readout of the current position. */
   explain() {
     return this.#request('explain', 1);
   }
 
-  /** Practice hint ladder per position: 1 nudge → 2 targeted squares → 3 reveal. */
+  /** Free-question request through the validated structured contract (P1-C). */
+  ask(question) {
+    const text = typeof question === 'string' ? question.trim() : '';
+    if (text === '') return Promise.resolve(false);
+    return this.#request('question', 1, text);
+  }
+
+  /**
+   * Practice hint ladder per position: 1 nudge → 2 targeted squares → 3
+   * reveal. Fully authored and offline (M4.2.1 P1-B): NO model call, so the
+   * pedagogy always graduates deterministically and can never spend a
+   * provider request or leak the answer to a prompt.
+   */
   hint() {
     const state = this.#liveState();
-    if (!state) return Promise.resolve();
+    if (!state) return;
     const key = `${state.revision}:${state.fen}`;
     this.#hintLevel = this.#hintKey === key ? Math.min(3, this.#hintLevel + 1) : 1;
     this.#hintKey = key;
-    return this.#request('hint', this.#hintLevel);
+    this.onPracticeHint(this.#hintLevel, state);
   }
 
   #liveState() {
@@ -93,7 +123,7 @@ export class CoachController {
     return null;
   }
 
-  async #request(intent, hintLevel) {
+  async #request(intent, hintLevel, explicitQuestion) {
     const state = this.#liveState();
     if (!state) return;
     // Engine advice is consulted only in practice mode, and only for a full
@@ -102,6 +132,8 @@ export class CoachController {
     const analysis = state.mode === 'practice' && (intent !== 'hint' || hintLevel >= 3)
       ? this.getAnalysis()
       : null;
+    const question = (explicitQuestion ?? this.getQuestion(intent) ?? '').trim()
+      || DEFAULT_QUESTIONS[intent];
     const built = buildTeachingContext({
       fen: state.fen,
       mode: state.mode,
@@ -109,12 +141,22 @@ export class CoachController {
       intent,
       hintLevel,
       revision: state.revision,
-      question: (this.getQuestion(intent) || '').trim() || DEFAULT_QUESTIONS[intent],
+      question,
       analysis
     });
     if (!built.ok) {
+      // Even a locally rejected request supersedes older in-flight work
+      // (M4.2.1 P3-H): the old reply must never paint over this verdict.
+      this.#seq += 1;
+      this.#abort?.abort();
+      this.#abort = null;
+      if (this.busy) {
+        this.busy = false;
+        this.onBusy(false);
+      }
       this.onMessage('The coach could not look at this position right now.');
       this.onSource('Tutor unavailable');
+      this.#labelled = true;
       return;
     }
     const seq = ++this.#seq;
@@ -135,11 +177,10 @@ export class CoachController {
         this.onMessage(result.message);
         this.onSource(SOURCE_LABELS[result.mode] ?? SOURCE_LABELS.fallback);
         this.#labelled = true;
-        if (intent === 'hint' && hintLevel >= 2) this.onHint(hintLevel);
       } else if (result.error === 'stale' || result.error === 'invalid-state' || result.error === 'aborted') {
         return; // a newer owner already owns the message — repaint nothing
       } else {
-        this.onMessage(OFFLINE_ANSWER);
+        this.onMessage(offlineAnswer(built.context));
         this.onSource('Tutor unavailable');
         this.#labelled = true;
       }

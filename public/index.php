@@ -91,7 +91,7 @@
             <label class="field-label" for="question">Ask a question</label>
             <input id="question" type="text" maxlength="200" placeholder="What should I look for?" value="What beginner idea can I practise?">
             <button class="outline full" id="ask-tutor">Ask the tutor ✧</button>
-            <p class="fine-print">Without an OpenRouter key, this displays an offline setup message. AI explanations are experimental and not engine-verified in this starter.</p>
+            <p class="fine-print">Questions are answered through the validated coach contract. Hints are always authored offline. Without an OpenRouter key, this displays an offline setup message; AI explanations are experimental and never engine-verified.</p>
           </div>
         </section>
         <section class="card moves-card">

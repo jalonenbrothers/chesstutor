@@ -11,6 +11,7 @@ import { positionFacts } from './analysis/PositionFacts.js';
 import { teachingFeedback } from './analysis/TeachingFeedback.js';
 import { CoachClient } from './tutor/CoachClient.js';
 import { CoachController } from './tutor/CoachController.js';
+import { practiceHint } from './tutor/PracticeHints.js';
 
 const $ = id => document.getElementById(id);
 const session = new GameSession();
@@ -395,6 +396,8 @@ function render() {
   const coachBusy = coach.busy;
   $('coach-explain').hidden = !coachable;
   $('coach-hint').hidden = !coachable;
+  // Free questions ride the same validated coach contract (P1-C).
+  $('ask-tutor').hidden = !coachable;
   // Busy stays clickable on purpose: a fresh request cleanly supersedes the
   // pending one instead of queueing paid calls.
   $('coach-explain').textContent = coachBusy ? 'Coach Pip is thinking…' : 'Explain this position ✧';
@@ -829,6 +832,28 @@ $('analyze-position').addEventListener('click', () => { void analysePosition(); 
  */
 let coachSource = null;
 
+/**
+ * Authored practice hint rendering (M4.2.1 P1-B): the ladder lives in
+ * PracticeHints and runs fully offline from chess.js-verified facts —
+ * model output is never involved, so no hint can leak or spend a request.
+ */
+function renderPracticeHint(level) {
+  if (cursor.isReviewing || mode !== 'practice' || session.state().gameOver) return;
+  const fen = session.state().fen;
+  const analysisResult = mode === 'practice' && analysis.lastVerified?.fen === fen
+    ? analysis.lastVerified
+    : null;
+  const hint = practiceHint({ facts: positionFacts(fen), analysis: analysisResult, level });
+  coachText = `Hint ${level} of 3: ${hint.text}`;
+  coachSource = 'Using offline chess facts';
+  if (hint.squares.length > 0 || hint.arrows.length > 0) {
+    board.clearHint();
+    board.showHint({ squares: hint.squares, arrows: hint.arrows });
+    hintActive = true;
+  }
+  render();
+}
+
 const coach = new CoachController({
   client: new CoachClient(),
   getCurrentState: () => ({
@@ -845,39 +870,33 @@ const coach = new CoachController({
   onMessage: text => { coachText = text; render(); },
   onSource: label => { coachSource = label; render(); },
   onBusy: () => render(),
-  onHint: level => showCoachHintAnnotations(level)
+  onPracticeHint: renderPracticeHint
 });
-
-/** Level-2 hint annotations: source-backed squares straight from chess.js
- * facts (checking destinations, unanswered-capture targets) — authored,
- * never model output, and never the engine's best move. */
-function showCoachHintAnnotations(level) {
-  if (level < 2 || cursor.isReviewing || mode !== 'practice' || session.state().gameOver) return;
-  const facts = positionFacts(session.state().fen);
-  if (!facts.legal) return;
-  const squares = new Set();
-  for (const record of facts.checkingMoves) squares.add(record.to);
-  for (const record of facts.unansweredCaptures ?? []) squares.add(record.to);
-  if (squares.size === 0) return;
-  board.clearHint();
-  board.showHint({ squares: [...squares], arrows: [] });
-  hintActive = true;
-  render();
-}
 
 function coachInvalidate() {
   coach.invalidate();
 }
 
 $('coach-explain').addEventListener('click', () => {
-  tutorAbort?.abort(); // the coach area has one on-screen voice at a time
   if (mode === 'practice' || mode === 'lesson') void coach.explain();
 });
 
 $('coach-hint').addEventListener('click', () => {
-  tutorAbort?.abort();
   if (mode === 'lesson') { showLessonHint(); return; } // authored M2 ladder, zero network
-  if (mode === 'practice') void coach.hint();
+  if (mode === 'practice') coach.hint();               // authored practice ladder, zero network
+});
+
+/** Free questions ride the validated structured coach contract (M4.2.1
+ * P1-C): never the legacy unstructured tutor route. */
+$('ask-tutor').addEventListener('click', () => {
+  if (mode !== 'practice' && mode !== 'lesson') return;
+  const question = $('question').value.trim();
+  if (question === '') {
+    coachText = 'Type a question first — then I can help.';
+    render();
+    return;
+  }
+  void coach.ask(question);
 });
 
 /* ------------------------- review navigation -------------------------- */
@@ -989,41 +1008,6 @@ $('typed-move-form').addEventListener('submit', e => {
   }
   render();
 });
-let tutorRequestSeq = 0;
-let tutorAbort = null;
-
-$('ask-tutor').addEventListener('click', async () => {
-  const button = $('ask-tutor');
-  button.disabled = true;
-  coachInvalidate(); // one on-screen coach voice: the legacy request takes over
-  const token = ++tutorRequestSeq;
-  const revision = generation; // must be unchanged when a reply arrives
-  tutorAbort?.abort(); // cancel superseded network work itself
-  const controller = new AbortController();
-  tutorAbort = controller;
-  coachText = 'Asking the tutor…'; render();
-  const stillCurrent = () => tutorAbort === controller && revision === generation && !controller.signal.aborted;
-  try {
-    const state = session.state();
-    const response = await fetch('/api/tutor.php', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fen: state.fen, last_move: state.history.at(-1)?.san ?? '', question: $('question').value.trim() }),
-      signal: controller.signal
-    });
-    const result = await response.json();
-    // Ignore replies that belong to an older position, mode, game or request.
-    if (!stillCurrent()) return;
-    coachText = result.message ?? 'The tutor is unavailable right now.';
-  } catch {
-    if (!stillCurrent()) return; // superseded failures must not repaint the coach
-    coachText = 'Could not reach the tutoring API. Check that PHP is running.';
-  } finally {
-    if (tutorAbort === controller) tutorAbort = null;
-    button.disabled = false; // never left permanently disabled
-    render();
-  }
-});
-
 /** Integration contract for future backend tutor, lesson runner or 3D view. */
 window.chessTutor = Object.freeze({
   getState: () => session.state(),
