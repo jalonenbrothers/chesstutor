@@ -9,6 +9,24 @@ BASE="http://127.0.0.1:${PORT}"
 PASS=0
 FAIL=0
 
+# Every invocation owns a private, writable quota directory: the state files
+# (anonymous sessions, quota buckets, in-flight slots) must never be shared
+# with another smoke run. This is the CI failure mode seen on 2026-12-22 —
+# the Docker smoke (running as root inside the bind mount) left root-owned
+# quota files in the checkout that the later host runner could not modify,
+# silently flipping admission decisions. A fresh directory + trap cleanup
+# keeps both runs hermetic and leaves nothing behind in the checkout.
+SMOKE_QUOTA_DIR=$(mktemp -d "${TMPDIR:-/tmp}/chesstutor-smoke-quota.XXXXXX")
+export CHESSTUTOR_QUOTA_DIR="$SMOKE_QUOTA_DIR"
+
+cleanup() {
+  local exit_code=$?
+  stop_server 2>/dev/null
+  rm -rf "$SMOKE_QUOTA_DIR"
+  return $exit_code
+}
+trap cleanup EXIT
+
 start_server() {
   # OPENROUTER_DISABLED=1 forces the offline setup path: with a real key in
   # config/config.php or config/.env the dev-gate check below would otherwise
@@ -57,7 +75,6 @@ expect_body() {
 
 echo "== development mode =="
 start_server development
-trap stop_server EXIT
 
 VALID_BODY='{"fen":"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1","last_move":"","question":"What should a beginner practise?"}'
 
@@ -107,7 +124,6 @@ for fixture in tests/fixtures/coach-context/*.json; do
 done
 
 stop_server
-trap - EXIT
 
 echo "== configured (dummy) key + offline test transport =="
 # P0-A regression coverage without any network dependency: the dev-only
@@ -126,7 +142,6 @@ start_dummy_key_server() {
 }
 
 start_dummy_key_server
-trap stop_server EXIT
 expect_body "coach: configured key reaches the provider boundary offline and answers via validated ids (mode ai)" 200 '"mode":"ai"' \
   -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
 expect_body "coach: offline fake renders the requested position's own facts (never a stale template)" 200 'White to move.' \
@@ -134,7 +149,6 @@ expect_body "coach: offline fake renders the requested position's own facts (nev
 expect_body "coach: engine-line context renders its advisory move through the validated id" 200 'One possible move to consider is' \
   -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/lesson-with-engine-metadata.json" "$BASE/api/coach.php"
 stop_server
-trap - EXIT
 
 echo "== coach governance (M4.3.1) =="
 # Anonymous admission, origin policy and rate limits with a low per-session
@@ -145,7 +159,6 @@ for _ in $(seq 1 50); do
   curl -s -o /dev/null "$BASE/" && break
   sleep 0.1
 done
-trap stop_server EXIT
 
 JAR=$(mktemp)
 expect_body "governance: first request in a fresh session is admitted" 200 'White to move.' \
@@ -180,15 +193,12 @@ expect "governance: a foreign Origin is rejected before any session or quota wor
   --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
 rm -f "$JAR" "$FRESH_JAR"
 stop_server
-trap - EXIT
 COACH_SESSION_PER_MINUTE=500 COACH_IP_PER_MINUTE=500 start_server production
-trap stop_server EXIT
 expect "billable endpoint is denied outside development" 403 \
   -X POST -H 'Content-Type: application/json' -d "$VALID_BODY" "$BASE/api/tutor.php"
 expect "coach: billable coach endpoint is denied outside development" 403 \
   -X POST -H 'Content-Type: application/json' -d "$VALID_CONTEXT" "$BASE/api/coach.php"
 stop_server
-trap - EXIT
 
 echo
 echo "tutor smoke: $PASS passed, $FAIL failed"

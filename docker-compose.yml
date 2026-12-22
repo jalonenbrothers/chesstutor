@@ -24,6 +24,13 @@ services:
       - "127.0.0.1:8083:80"
     environment:
       - APP_ENV=development
+      # Governance storage (anonymous sessions, quota buckets, in-flight
+      # slots) lives OUTSIDE the web root and outside the bind mount: the
+      # checkout can be unwritable for the PHP worker (www-data), and a
+      # root-owned file planted in var/quota by any root-run CLI would brick
+      # admission. /var/tmp is writable in the base image; keys self-expire,
+      # so losing them on container replacement is harmless. Coaches only.
+      - CHESSTUTOR_QUOTA_DIR=/var/tmp/chesstutor-quota
       - MYSQL_HOST=${MYSQL_HOST:-chesstutor-db}
       - MYSQL_USER=${MYSQL_USER:-chesstutor}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-chesstutorpass}
