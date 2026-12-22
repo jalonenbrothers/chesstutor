@@ -16,3 +16,4 @@ config/.env
 # Playwright transient artifacts
 /test-results/
 /playwright-report/
+var/

@@ -33,9 +33,14 @@ final class TutorService
                 TutorPrompt::replySchema($validated)
             );
             $reply = TutorReplyValidator::validate($raw, $validated);
+            $message = TutorPrompt::renderReply($reply, $validated);
             return [
-                'message' => TutorPrompt::renderReply($reply, $validated),
-                'mode' => 'ai',
+                'message' => $message,
+                // Honest attribution (P3-H): a model reply that rendered
+                // only deterministic authored fallback content is
+                // labelled fallback — model success never masquerades as
+                // a model-derived explanation.
+                'mode' => $message === TutorPrompt::fallbackMessage($validated) ? 'fallback' : 'ai',
                 'context_id' => $validated['context_id'],
                 'schema_version' => TutorPrompt::REPLY_SCHEMA_VERSION
             ];

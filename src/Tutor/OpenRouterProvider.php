@@ -149,14 +149,27 @@ final class OpenRouterProvider implements TutorProvider
             );
         }
         try {
-            return json_decode($content, true, 16, JSON_THROW_ON_ERROR);
+            $reply = json_decode($content, true, 16, JSON_THROW_ON_ERROR);
         } catch (JsonException $e) {
             throw new TutorProviderException(
                 TutorProviderException::CODE_BAD_RESPONSE,
                 502,
-                ($finishReason === 'length' ? 'Structured reply truncated by the token limit (finish_reason=length): '
+                ($finishReason === 'length'
+                    ? 'Structured reply truncated by the provider (finish_reason=length): '
                     : 'Structured reply content was not valid JSON: ') . substr($content, 0, 500)
             );
         }
+        // A lucky parse boundary is not a complete reply (P3-H): when the
+        // provider itself reports the output was cut, fail closed — the
+        // deterministic fallback answers instead of half a model answer.
+        if ($finishReason === 'length') {
+            throw new TutorProviderException(
+                TutorProviderException::CODE_BAD_RESPONSE,
+                502,
+                'Structured reply was truncated by the provider (finish_reason=length): '
+                    . substr($content, 0, 500)
+            );
+        }
+        return $reply;
     }
 }

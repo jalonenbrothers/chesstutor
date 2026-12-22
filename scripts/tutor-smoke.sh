@@ -15,7 +15,7 @@ start_server() {
   # make billable OpenRouter calls from the test suite. (Empty key env vars
   # deliberately do NOT work for this: docker-style empty defaults must keep
   # falling through to the config files.)
-  OPENROUTER_DISABLED=1 APP_ENV="$1" php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
+  OPENROUTER_DISABLED=1 COACH_SESSION_PER_MINUTE="${COACH_SESSION_PER_MINUTE:-500}" COACH_IP_PER_MINUTE="${COACH_IP_PER_MINUTE:-500}" APP_ENV="$1" php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 50); do
     curl -s -o /dev/null "$BASE/" && break
@@ -117,7 +117,7 @@ echo "== configured (dummy) key + offline test transport =="
 start_dummy_key_server() {
   CHESSTUTOR_TEST_TRANSPORT="$(pwd)/tests/fixtures/fake-openrouter-transport.php" \
   OPENROUTER_API_KEY='sk-or-dummy-key-for-tests' OPENROUTER_MODEL='dummy/model' \
-    APP_ENV=development php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
+    COACH_SESSION_PER_MINUTE=500 COACH_IP_PER_MINUTE=500 APP_ENV=development php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 50); do
     curl -s -o /dev/null "$BASE/" && break
@@ -136,8 +136,52 @@ expect_body "coach: engine-line context renders its advisory move through the va
 stop_server
 trap - EXIT
 
-echo "== production mode =="
-start_server production
+echo "== coach governance (M4.3.1) =="
+# Anonymous admission, origin policy and rate limits with a low per-session
+# minute cap, exercised through the real endpoint with a cookie jar.
+COACH_SESSION_PER_MINUTE=2 COACH_IP_PER_MINUTE=50 APP_ENV=development php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
+SERVER_PID=$!
+for _ in $(seq 1 50); do
+  curl -s -o /dev/null "$BASE/" && break
+  sleep 0.1
+done
+trap stop_server EXIT
+
+JAR=$(mktemp)
+expect_body "governance: first request in a fresh session is admitted" 200 'White to move.' \
+  -c "$JAR" -b "$JAR" -X POST -H 'Content-Type: application/json' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
+expect_body "governance: second request in the same session still fits" 200 'White to move.' \
+  -c "$JAR" -b "$JAR" -X POST -H 'Content-Type: application/json' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
+expect_body "governance: the per-session minute cap answers 429 with a safe envelope" 429 'short breather' \
+  -c "$JAR" -b "$JAR" -X POST -H 'Content-Type: application/json' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
+status=$(curl -s -o /dev/null -w '%{http_code}' -c "$JAR" -b "$JAR" -X POST -H 'Content-Type: application/json' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php")
+if [ "$status" = "429" ]; then
+  PASS=$((PASS + 1)); echo "  ok   governance: quota denial repeats deterministically -> $status"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL governance: quota denial repeats deterministically -> got $status"
+fi
+retry_after=$(curl -s -D - -o /dev/null -b "$JAR" -X POST -H 'Content-Type: application/json' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php" | tr -d '\r' | grep -i '^Retry-After:' | cut -d' ' -f2)
+if [ -n "$retry_after" ] && [ "$retry_after" -ge 1 ] && [ "$retry_after" -le 60 ] 2>/dev/null; then
+  PASS=$((PASS + 1)); echo "  ok   governance: Retry-After header is bounded -> ${retry_after}s"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL governance: Retry-After header missing or unbounded"
+fi
+FRESH_JAR=$(mktemp)
+expect_body "governance: a fresh session id gets a fresh bucket" 200 'White to move.' \
+  -c "$FRESH_JAR" -b "$FRESH_JAR" -X POST -H 'Content-Type: application/json' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
+expect "governance: a foreign Origin is rejected before any session or quota work" 403 \
+  -X POST -H 'Content-Type: application/json' -H "Origin: https://evil.example" \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
+rm -f "$JAR" "$FRESH_JAR"
+stop_server
+trap - EXIT
+COACH_SESSION_PER_MINUTE=500 COACH_IP_PER_MINUTE=500 start_server production
 trap stop_server EXIT
 expect "billable endpoint is denied outside development" 403 \
   -X POST -H 'Content-Type: application/json' -d "$VALID_BODY" "$BASE/api/tutor.php"

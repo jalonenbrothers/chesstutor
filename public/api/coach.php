@@ -40,11 +40,60 @@ if (AppConfig::environment() !== 'development') {
     send(403, ['message' => 'AI coaching is unavailable in this environment.', 'mode' => 'error', 'context_id' => '', 'schema_version' => 1]);
 }
 
-const MAX_BODY_BYTES = 8192;
+// Method gating comes first: non-POST traffic never issues sessions or
+// spends quota buckets.
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header('Allow: POST');
     send(405, ['message' => 'Please use POST for coach questions.', 'mode' => 'error', 'context_id' => '', 'schema_version' => 1]);
 }
+
+// ---------------------------------------------------------------------------
+// M4.3.1 governance: origin policy, anonymous session admission and atomic
+// rate limits — all BEFORE any request work, per
+// docs/M4_3_THREAT_MODEL_AND_API_POLICY.md. Fail closed everywhere.
+// ---------------------------------------------------------------------------
+require_once dirname(__DIR__, 2) . '/src/Tutor/CoachAccessPolicy.php';
+require_once dirname(__DIR__, 2) . '/src/Tutor/QuotaStore.php';
+require_once dirname(__DIR__, 2) . '/src/Tutor/RateLimiter.php';
+
+if (!CoachAccessPolicy::originAllowed($_SERVER)) {
+    send(403, ['message' => 'AI coaching is unavailable for this request.', 'mode' => 'error', 'context_id' => '', 'schema_version' => 1]);
+}
+
+// Anonymous quota handle: an opaque server-issued cookie, hashed server-side.
+// Max-Age rotates it daily; a pinned cookie stays bounded by the day cap.
+$cookieName = CoachAccessPolicy::SESSION_COOKIE;
+$sessionId = preg_match('/\A[0-9a-f]{64}\z/', (string)($_COOKIE[$cookieName] ?? '')) === 1
+    ? (string)$_COOKIE[$cookieName]
+    : CoachAccessPolicy::issueSessionId();
+if (!isset($_COOKIE[$cookieName])) {
+    header('Set-Cookie: ' . CoachAccessPolicy::cookieHeader($sessionId, !empty($_SERVER['HTTPS'])), false);
+}
+
+$quotaDir = (string)(getenv('CHESSTUTOR_QUOTA_DIR') ?: dirname(__DIR__, 2) . '/var/quota');
+$limiter = new RateLimiter(new FileQuotaStore($quotaDir), [
+    'session_minute' => (int)(getenv('COACH_SESSION_PER_MINUTE') ?: 6),
+    'session_day' => (int)(getenv('COACH_SESSION_PER_DAY') ?: 80),
+    'ip_minute' => (int)(getenv('COACH_IP_PER_MINUTE') ?: 30),
+    'inflight' => (int)(getenv('COACH_GLOBAL_INFLIGHT') ?: 2)
+]);
+$decision = $limiter->admit(
+    CoachAccessPolicy::sessionHash($sessionId),
+    CoachAccessPolicy::sessionHash('ip|' . (string)($_SERVER['REMOTE_ADDR'] ?? '')) // salted cohort, no raw IP
+);
+if (!$decision['ok']) {
+    $retryAfter = min(60, max(1, (int)$decision['retry_after']));
+    header("Retry-After: {$retryAfter}");
+    send(429, [
+        'message' => 'The coach is taking a short breather — please try again in a moment.',
+        'mode' => 'error',
+        'context_id' => '',
+        'schema_version' => 1,
+        'retry_after_seconds' => $retryAfter
+    ]);
+}
+
+const MAX_BODY_BYTES = 8192;
 if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > MAX_BODY_BYTES) {
     send(413, ['message' => 'Message too large.', 'mode' => 'error', 'context_id' => '', 'schema_version' => 1]);
 }
@@ -107,6 +156,25 @@ if (is_string($testTransport) && $testTransport !== '' && is_file($testTransport
     $transport = is_callable($loaded) ? $loaded : null;
 }
 $provider = new OpenRouterProvider($config['api_key'], $config['model'], $timeout, $transport);
+
+// Global provider concurrency cap (M4.3.1): reserved BEFORE the call,
+// released in the finally below; an abandoned reservation self-expires
+// after 60s inside the store. Saturation is a typed 429, never a queue.
+$inflight = $limiter->reserveProviderSlot();
+if ($inflight === null) {
+    send(429, [
+        'message' => 'The coach is with another student right now — please try again in a moment.',
+        'mode' => 'error',
+        'context_id' => '',
+        'schema_version' => 1,
+        'retry_after_seconds' => 5
+    ]);
+}
+
+// Every exit path (send() exits the process; exit skips finally blocks)
+// releases the reservation via shutdown; an abandoned worker's reservation
+// still self-expires after 60s inside the store.
+register_shutdown_function(fn() => $limiter->releaseProviderSlot($inflight));
 
 try {
     $service = new TutorService($provider);
