@@ -2,10 +2,11 @@
 declare(strict_types=1);
 
 /**
- * Admission control for the coach API (M4.3.1): per-session rolling quotas
- * (minute and day), per-IP cohort quotas and a global provider concurrency
- * cap, all decided atomically through a QuotaStore and failing closed.
- * Client-side throttling is UX only; this decision is authoritative.
+ * Admission control for the coach API (M4.3.1): per-session fixed-window
+ * quotas (minute and day), per-IP-cohort quotas and a global provider
+ * concurrency cap, all decided atomically through a QuotaStore and failing
+ * closed. Client-side throttling is UX only; this decision is authoritative.
+ * Windows are fixed, not sliding (documented in docs/M4_3_THREAT_MODEL_AND_API_POLICY.md).
  * @see docs/M4_3_THREAT_MODEL_AND_API_POLICY.md
  */
 final class RateLimiter

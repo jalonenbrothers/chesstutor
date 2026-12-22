@@ -193,6 +193,98 @@ expect "governance: a foreign Origin is rejected before any session or quota wor
   --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
 rm -f "$JAR" "$FRESH_JAR"
 stop_server
+
+echo "== coach session identity (M4.3.1.1 P1-B) =="
+# Anonymous sessions are HMAC-signed, expiring server tokens: a fresh visitor
+# is issued one, a valid token is kept, invalid/forged cookies are reissued,
+# and the per-day cap reports an honest (day-bounded) Retry-After.
+COACH_SESSION_PER_MINUTE=500 COACH_SESSION_PER_DAY=2 COACH_IP_PER_MINUTE=500 APP_ENV=development php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
+SERVER_PID=$!
+for _ in $(seq 1 50); do
+  curl -s -o /dev/null "$BASE/" && break
+  sleep 0.1
+done
+
+SIGNED_TOKEN_RE='ctcoach=[0-9a-f]{64}\.[0-9]{1,12}\.[0-9a-f]{64}'
+JAR=$(mktemp)
+HEADERS=$(mktemp)
+BODY=$(mktemp)
+coach_post() {
+  curl -s -D "$HEADERS" -o "$BODY" -w '%{http_code}' "$@" "$BASE/api/coach.php"
+}
+
+status=$(coach_post -c "$JAR" -b "$JAR" -X POST -H 'Content-Type: application/json' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json")
+if [ "$status" = "200" ] && grep -qiE "^Set-Cookie: ${SIGNED_TOKEN_RE}" "$HEADERS"; then
+  PASS=$((PASS + 1)); echo "  ok   session: fresh visitor is issued a signed expiring token"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL session: fresh visitor must be issued a signed expiring token -> $status"
+fi
+status=$(coach_post -c "$JAR" -b "$JAR" -X POST -H 'Content-Type: application/json' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json")
+if [ "$status" = "200" ] && ! grep -qi '^Set-Cookie:' "$HEADERS"; then
+  PASS=$((PASS + 1)); echo "  ok   session: a verified token is kept, not rotated"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL session: a verified token must not be rotated -> $status"
+fi
+status=$(coach_post -c "$JAR" -b "$JAR" -X POST -H 'Content-Type: application/json' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json")
+day_retry=$(tr -d '\r' < "$HEADERS" | grep -i '^Retry-After:' | cut -d' ' -f2)
+if [ "$status" = "429" ] && grep -qiF 'tomorrow' "$BODY" \
+  && [ -n "$day_retry" ] && [ "$day_retry" -gt 60 ] 2>/dev/null; then
+  PASS=$((PASS + 1)); echo "  ok   session: per-day cap denies with an honest day-bounded retry -> ${day_retry}s"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL session: per-day cap must answer 429 with a day-bounded Retry-After (got $status / ${day_retry}s)"
+fi
+FORGED=$(printf 'a%.0s' $(seq 1 64))
+status=$(coach_post -X POST -H 'Content-Type: application/json' -H "Cookie: ctcoach=${FORGED}" \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json")
+if [ "$status" = "200" ] && grep -qiE "^Set-Cookie: ${SIGNED_TOKEN_RE}" "$HEADERS" \
+  && ! grep -qi "ctcoach=${FORGED}" "$HEADERS"; then
+  PASS=$((PASS + 1)); echo "  ok   session: a forged well-shaped cookie is replaced by a server-issued token"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL session: forged cookie must never become a quota identity -> $status"
+fi
+status=$(coach_post -X POST -H 'Content-Type: application/json' -H 'Cookie: ctcoach=zz.invalid.token' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json")
+if [ "$status" = "200" ] && grep -qiE "^Set-Cookie: ${SIGNED_TOKEN_RE}" "$HEADERS"; then
+  PASS=$((PASS + 1)); echo "  ok   session: a malformed cookie is reissued, never honoured"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL session: malformed cookie must be reissued -> $status"
+fi
+rm -f "$JAR" "$HEADERS" "$BODY"
+stop_server
+
+echo "== proxy origin (M4.3.1.1 P0-A) =="
+# Apache answers plain HTTP behind the TLS-terminating Traefik front door:
+# with the public origin configured, HTTPS browser origins pass and the
+# session cookie is Secure; downgrades and foreign hosts stay 403.
+CHESSTUTOR_PUBLIC_ORIGIN=https://chesstutorstarter.test COACH_SESSION_PER_MINUTE=500 COACH_IP_PER_MINUTE=500 APP_ENV=development php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
+SERVER_PID=$!
+for _ in $(seq 1 50); do
+  curl -s -o /dev/null "$BASE/" && break
+  sleep 0.1
+done
+HEADERS=$(mktemp)
+status=$(curl -s -D "$HEADERS" -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  -H 'Origin: https://chesstutorstarter.test' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php")
+if [ "$status" = "200" ] && grep -qiE '^Set-Cookie: ctcoach=.*; Secure' "$HEADERS"; then
+  PASS=$((PASS + 1)); echo "  ok   proxy: HTTPS origin admitted on the plain-HTTP backend with a Secure cookie"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL proxy: HTTPS origin must be admitted behind the proxy -> $status"
+fi
+status=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  -H 'Origin: http://chesstutorstarter.test' \
+  --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php")
+if [ "$status" = "403" ]; then
+  PASS=$((PASS + 1)); echo "  ok   proxy: a scheme downgrade origin stays rejected"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL proxy: scheme downgrade origin must be rejected -> $status"
+fi
+rm -f "$HEADERS"
+stop_server
+
 COACH_SESSION_PER_MINUTE=500 COACH_IP_PER_MINUTE=500 start_server production
 expect "billable endpoint is denied outside development" 403 \
   -X POST -H 'Content-Type: application/json' -d "$VALID_BODY" "$BASE/api/tutor.php"

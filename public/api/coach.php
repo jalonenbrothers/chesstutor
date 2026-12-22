@@ -60,37 +60,72 @@ if (!CoachAccessPolicy::originAllowed($_SERVER)) {
     send(403, ['message' => 'AI coaching is unavailable for this request.', 'mode' => 'error', 'context_id' => '', 'schema_version' => 1]);
 }
 
-// Anonymous quota handle: an opaque server-issued cookie, hashed server-side.
-// Max-Age rotates it daily; a pinned cookie stays bounded by the day cap.
+// Anonymous quota handle: an opaque id inside an HMAC-signed, expiring token
+// issued by the server (M4.3.1.1 P1-B). Any missing, malformed, forged or
+// expired cookie is reissued — a scripted client can never mint fresh quota
+// identities by picking its own cookie values. Max-Age also rotates daily,
+// and expiry is enforced server-side, not by the browser alone.
+$quotaDir = (string)(getenv('CHESSTUTOR_QUOTA_DIR') ?: dirname(__DIR__, 2) . '/var/quota');
+$store = new FileQuotaStore($quotaDir);
+$now = time();
+$secret = CoachAccessPolicy::sessionSecret($quotaDir);
 $cookieName = CoachAccessPolicy::SESSION_COOKIE;
-$sessionId = preg_match('/\A[0-9a-f]{64}\z/', (string)($_COOKIE[$cookieName] ?? '')) === 1
-    ? (string)$_COOKIE[$cookieName]
-    : CoachAccessPolicy::issueSessionId();
-if (!isset($_COOKIE[$cookieName])) {
-    header('Set-Cookie: ' . CoachAccessPolicy::cookieHeader($sessionId, !empty($_SERVER['HTTPS'])), false);
+$sessionId = CoachAccessPolicy::verifySessionToken($secret, (string)($_COOKIE[$cookieName] ?? ''), $now);
+if ($sessionId === null) {
+    $token = CoachAccessPolicy::issueSessionToken($secret, $now);
+    if ($token !== null) {
+        $sessionId = explode('.', $token)[0];
+        header('Set-Cookie: ' . CoachAccessPolicy::cookieHeader($token, CoachAccessPolicy::cookieSecure($_SERVER)), false);
+    } else {
+        // No server-side secret available: no authentic session can be
+        // issued, so the per-session bucket degrades to the per-IP cohort
+        // instead of trusting client input.
+        $sessionId = 'ip';
+    }
 }
 
-$quotaDir = (string)(getenv('CHESSTUTOR_QUOTA_DIR') ?: dirname(__DIR__, 2) . '/var/quota');
-$limiter = new RateLimiter(new FileQuotaStore($quotaDir), [
+// Cohort identity (M4.3.1.1 P2-G): forwarded headers are honoured only from
+// explicitly trusted proxy networks; otherwise REMOTE_ADDR is canonical,
+// which intentionally groups every user behind the reverse proxy into one
+// proxy-wide bucket (the safe direction — shared 429s, never bypasses).
+$trustedProxies = array_filter(explode(',', (string)(getenv('CHESSTUTOR_TRUSTED_PROXIES') ?: '')));
+$clientAddress = CoachAccessPolicy::clientAddress($_SERVER, $trustedProxies);
+$hashSalt = $secret !== '' ? $secret : 'unsigned-server';
+$sessionKey = $sessionId === 'ip'
+    ? CoachAccessPolicy::sessionHash($hashSalt, 'ip|' . $clientAddress)
+    : CoachAccessPolicy::sessionHash($hashSalt, $sessionId);
+$ipKey = CoachAccessPolicy::sessionHash($hashSalt, 'ip|' . $clientAddress);
+
+$limiter = new RateLimiter($store, [
     'session_minute' => (int)(getenv('COACH_SESSION_PER_MINUTE') ?: 6),
     'session_day' => (int)(getenv('COACH_SESSION_PER_DAY') ?: 80),
     'ip_minute' => (int)(getenv('COACH_IP_PER_MINUTE') ?: 30),
     'inflight' => (int)(getenv('COACH_GLOBAL_INFLIGHT') ?: 2)
 ]);
-$decision = $limiter->admit(
-    CoachAccessPolicy::sessionHash($sessionId),
-    CoachAccessPolicy::sessionHash('ip|' . (string)($_SERVER['REMOTE_ADDR'] ?? '')) // salted cohort, no raw IP
-);
+$decision = $limiter->admit($sessionKey, $ipKey, $now);
 if (!$decision['ok']) {
-    $retryAfter = min(60, max(1, (int)$decision['retry_after']));
+    // Accurate, window-bounded retry hints (M4.3.1.1 P2-H): a day quota may
+    // legitimately suggest hours, a minute quota never more than 60s.
+    $retryAfter = max(1, min(86400, (int)($decision['retry_after'] ?? 1)));
+    $message = ($decision['reason'] ?? '') === 'session_day'
+        ? "You have used today\u{2019}s coach questions. Offline hints, lessons and analysis still work \u{2014} new questions unlock tomorrow!"
+        : 'The coach is taking a short breather — please try again in a moment.';
     header("Retry-After: {$retryAfter}");
     send(429, [
-        'message' => 'The coach is taking a short breather — please try again in a moment.',
+        'message' => $message,
         'mode' => 'error',
         'context_id' => '',
         'schema_version' => 1,
         'retry_after_seconds' => $retryAfter
     ]);
+}
+// Retention (M4.3.1.1 P2-H): bucket files idle past the retention bound are
+// dropped opportunistically; cleanup failures never affect admission.
+if (random_int(1, 200) === 1) {
+    try {
+        $store->prune($now);
+    } catch (Throwable) { // best effort only
+    }
 }
 
 const MAX_BODY_BYTES = 8192;

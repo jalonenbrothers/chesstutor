@@ -101,15 +101,153 @@ t('origin policy: exact match required, referer fallback, non-browser clients ad
         'no origin or referer: a non-browser client passes through quotas');
 });
 
-t('session ids are opaque, hashed server-side and carried in a hardened cookie', function () {
-    $id = CoachAccessPolicy::issueSessionId();
+t('origin policy behind Traefik: backend HTTP answers HTTPS origins when the public origin is configured (P0-A)', function () {
+    // Apache behind the TLS-terminating proxy: PHP observes plain HTTP and
+    // cannot learn the browser scheme from $_SERVER['HTTPS'].
+    $backend = ['HTTP_HOST' => 'chesstutorstarter.test', 'REMOTE_ADDR' => '172.20.0.9'];
+    putenv('CHESSTUTOR_PUBLIC_ORIGIN=https://chesstutorstarter.test');
+    try {
+        check(CoachAccessPolicy::originAllowed($backend
+            + ['HTTP_ORIGIN' => 'https://chesstutorstarter.test']) === true,
+            'HTTPS browser origin accepted behind the TLS front door');
+        check(CoachAccessPolicy::originAllowed($backend
+            + ['HTTP_REFERER' => 'https://chesstutorstarter.test/practice']) === true,
+            'HTTPS referer accepted');
+        check(CoachAccessPolicy::originAllowed($backend
+            + ['HTTP_ORIGIN' => 'http://chesstutorstarter.test']) === false,
+            'scheme downgrade rejected');
+        check(CoachAccessPolicy::originAllowed($backend
+            + ['HTTP_ORIGIN' => 'https://chesstutorstarter.test:8443']) === false,
+            'foreign port rejected');
+        check(CoachAccessPolicy::originAllowed($backend
+            + ['HTTP_ORIGIN' => 'https://evil.example']) === false,
+            'foreign origin still rejected');
+        check(CoachAccessPolicy::originAllowed($backend) === true,
+            'non-browser clients stay admitted through quotas');
+        check(CoachAccessPolicy::cookieSecure($backend) === true,
+            'session cookie is Secure under the HTTPS front door');
+    } finally {
+        putenv('CHESSTUTOR_PUBLIC_ORIGIN');
+    }
+});
+
+t('origin policy: loopback development access stays usable next to a configured public origin', function () {
+    putenv('CHESSTUTOR_PUBLIC_ORIGIN=https://chesstutorstarter.test');
+    try {
+        $local = ['HTTP_HOST' => '127.0.0.1:8083', 'REMOTE_ADDR' => '127.0.0.1'];
+        check(CoachAccessPolicy::originAllowed($local
+            + ['HTTP_ORIGIN' => 'http://127.0.0.1:8083']) === true,
+            'direct loopback origin accepted in development');
+        check(CoachAccessPolicy::originAllowed($local
+            + ['HTTP_ORIGIN' => 'http://127.0.0.1:8084']) === false,
+            'a foreign loopback port is still an origin mismatch');
+        // Behind a configured public front door the backend server sees HTTP
+        // for browser HTTPS traffic; the Secure cookie decision must follow
+        // the configured origin, not the observed transport.
+        check(CoachAccessPolicy::cookieSecure($local) === true,
+            'cookie Secure follows the configured front door, not the backend transport');
+    } finally {
+        putenv('CHESSTUTOR_PUBLIC_ORIGIN');
+    }
+});
+
+t('origin policy: a malformed configured public origin fails closed, never open', function () {
+    putenv('CHESSTUTOR_PUBLIC_ORIGIN="not a url at all');
+    try {
+        check(CoachAccessPolicy::originAllowed(['HTTP_HOST' => 'chesstutorstarter.test',
+            'HTTPS' => 'on', 'HTTP_ORIGIN' => 'https://chesstutorstarter.test']) === false,
+            'nothing is trusted when the configuration is invalid');
+    } finally {
+        putenv('CHESSTUTOR_PUBLIC_ORIGIN');
+    }
+});
+
+t('client address: REMOTE_ADDR is canonical without proxy trust (P2-G)', function () {
+    $server = ['REMOTE_ADDR' => '203.0.113.7', 'HTTP_X_FORWARDED_FOR' => '198.51.100.99'];
+    check(CoachAccessPolicy::clientAddress($server, []) === '203.0.113.7',
+        'a spoofable forwarded header is ignored without trust');
+    $proxy = ['REMOTE_ADDR' => '203.0.113.7'];
+    check(CoachAccessPolicy::clientAddress($proxy, ['10.0.0.0/8']) === '203.0.113.7',
+        'a direct client address is used as-is');
+});
+
+t('client address: trusted proxies unlock the rightmost untrusted forwarded hop', function () {
+    $trust = ['172.16.0.0/12', '10.0.0.5'];
+    $single = ['REMOTE_ADDR' => '172.16.0.9', 'HTTP_X_FORWARDED_FOR' => '203.0.113.7'];
+    check(CoachAccessPolicy::clientAddress($single, $trust) === '203.0.113.7',
+        'one trusted proxy hop reveals the client');
+    $chained = ['REMOTE_ADDR' => '10.0.0.5', 'HTTP_X_FORWARDED_FOR' => '203.0.113.7, 172.16.0.9'];
+    check(CoachAccessPolicy::clientAddress($chained, $trust) === '203.0.113.7',
+        'trusted chained proxies are walked past');
+    $garbage = ['REMOTE_ADDR' => '172.16.0.9', 'HTTP_X_FORWARDED_FOR' => 'definitely not an ip'];
+    check(CoachAccessPolicy::clientAddress($garbage, $trust) === '172.16.0.9',
+        'malformed forwarded data degrades to the proxy-wide cohort');
+    $proxiesOnly = ['REMOTE_ADDR' => '172.16.0.9', 'HTTP_X_FORWARDED_FOR' => '172.16.0.9, 10.0.0.5'];
+    check(CoachAccessPolicy::clientAddress($proxiesOnly, $trust) === '172.16.0.9',
+        'only trusted hops in the chain: safe proxy-wide cohort');
+});
+
+t('session tokens are server-signed, expiring and reissued on any fault (P1-B)', function () {
+    $secret = str_repeat('a', 64);
+    $token = CoachAccessPolicy::issueSessionToken($secret, 1000);
+    check($token !== null, 'a secret issues a token');
+    [$id, $expires, $signature] = explode('.', (string)$token);
     check(strlen($id) === 64 && ctype_xdigit($id), 'opaque 32-byte hex id');
-    check(CoachAccessPolicy::issueSessionId() !== $id, 'never predictable');
-    $hash = CoachAccessPolicy::sessionHash($id);
-    check($hash !== $id && strlen($hash) === 64, 'store keeps only the hash');
-    check(CoachAccessPolicy::sessionHash($id) === $hash, 'stable for the same salt/store');
-    $header = CoachAccessPolicy::cookieHeader($id, false);
-    check(str_starts_with($header, 'ctcoach=' . $id), 'cookie carries the id');
-    check(str_contains($header, 'HttpOnly') && str_contains($header, 'SameSite=Lax'), 'hardened attributes');
-    check(str_contains(CoachAccessPolicy::cookieHeader($id, true), 'Secure'), 'Secure on HTTPS');
+    check((int)$expires === 1000 + 86400, 'server-enforced 24h expiry');
+    check(strlen($signature) === 64, 'HMAC signature carries');
+    check(CoachAccessPolicy::verifySessionToken($secret, $token, 1000) === $id, 'valid token verifies');
+    // Forged but well-shaped cookies — the old syntactic-only hole.
+    $forgedId = bin2hex(random_bytes(32));
+    $forged = $forgedId . '.' . (string)(1000 + 3600) . '.' . hash('sha256', 'not the signature');
+    check(CoachAccessPolicy::verifySessionToken($secret, $forged, 1000) === null,
+        'well-shaped but forged cookie is rejected');
+    $tampered = $id . '.' . (string)($expires + 3600) . '.' . $signature;
+    check(CoachAccessPolicy::verifySessionToken($secret, $tampered, 1000) === null,
+        'signature does not cover a stretched expiry');
+    $expired = CoachAccessPolicy::issueSessionToken($secret, 1000);
+    check(CoachAccessPolicy::verifySessionToken($secret, (string)$expired, 1000 + 86401) === null,
+        'expired tokens rotate instead of renewing');
+    check(CoachAccessPolicy::verifySessionToken('different-secret', $token, 1000) === null,
+        'signature verification is secret-bound');
+    foreach (['', 'ahasnonedots', '.123.', 'zz.' . (string)(2000) . '.' . str_repeat('b', 64),
+        $id . '.abc.' . $signature] as $junk) {
+        check(CoachAccessPolicy::verifySessionToken($secret, $junk, 1000) === null,
+            "malformed shapes are rejected: {$junk}");
+    }
+    check(CoachAccessPolicy::issueSessionToken('', 1000) === null
+        && CoachAccessPolicy::verifySessionToken('', (string)$token, 1000) === null,
+        'without a server secret no session can be issued or verified');
+});
+
+t('the session secret comes from the dedicated env, else a generated key file in a writable store', function () {
+    $dir = sys_get_temp_dir() . '/chesstutor-secret-test-' . bin2hex(random_bytes(4));
+    try {
+        $first = CoachAccessPolicy::sessionSecret($dir);
+        check(preg_match('/\A[0-9a-f]{64}\z/', $first) === 1, 'random 32-byte secret generated');
+        check(CoachAccessPolicy::sessionSecret($dir) === $first, 'stable across requests');
+        putenv('CHESSTUTOR_SESSION_SECRET=' . str_repeat('c', 64));
+        check(CoachAccessPolicy::sessionSecret($dir) === str_repeat('c', 64),
+            'explicit env secret wins over the generated file');
+        putenv('CHESSTUTOR_SESSION_SECRET');
+    } finally {
+        @unlink($dir . '/session-secret');
+        @rmdir($dir);
+    }
+});
+
+t('quota identities remain salted hashes of the raw handle', function () {
+    $hash = CoachAccessPolicy::sessionHash('secret-material', 'session-id');
+    check($hash !== 'session-id' && strlen($hash) === 64, 'store keeps only the hash');
+    check(CoachAccessPolicy::sessionHash('secret-material', 'session-id') === $hash, 'stable for one salt');
+    check(CoachAccessPolicy::sessionHash('other-material', 'session-id') !== $hash, 'no cross-installation reuse');
+});
+
+t('the session cookie carries the signed token with hardened attributes', function () {
+    $token = CoachAccessPolicy::issueSessionToken(str_repeat('d', 64), 5000);
+    $header = CoachAccessPolicy::cookieHeader($token, false);
+    check(str_starts_with($header, 'ctcoach=' . $token), 'cookie carries the signed token');
+    check(str_contains($header, 'Max-Age=86400') && str_contains($header, 'HttpOnly')
+        && str_contains($header, 'SameSite=Lax'), 'hardened attributes');
+    check(str_contains(CoachAccessPolicy::cookieHeader($token, true), 'Secure'), 'Secure on HTTPS');
+    check(!str_contains($header, 'Secure'), 'plain transport stays usable in local development');
 });

@@ -11,7 +11,12 @@ declare(strict_types=1);
 interface QuotaStore
 {
     /**
-     * Atomically increment the rolling-window counter for a bucket key.
+     * Atomically increments the per-bucket counter. Windows are FIXED, not
+     * sliding: the window is anchored at the first request and rolls over
+     * only after windowSeconds have elapsed since that anchor, so a burst
+     * straddling a boundary can admit up to two windows' worth in quick
+     * succession. That exact behaviour is the documented policy
+     * (docs/M4_3_THREAT_MODEL_AND_API_POLICY.md, M4.3.1.1 P2-H).
      * @return array{count: int, window_start: int}
      */
     public function increment(string $bucket, string $key, int $windowSeconds, int $now): array;
@@ -70,13 +75,17 @@ final class FileQuotaStore implements QuotaStore
         });
     }
 
+    /** Drop bucket files idle past the retention bound (privacy retention).
+     * Size- and time-bounded: only files whose mtime has not been touched
+     * for the whole retention window are removed, so a file concurrently
+     * rewritten by an active request (mtime refreshes on every hit) can
+     * never be pruned out from under it; a worst-case unlink race merely
+     * restarts one bucket's window. Failures are silently best-effort. */
     public function prune(int $now): void
     {
-        // Quota files are tiny and short-lived; pruning removes whole bucket
-        // directories' expired entries opportunistically on issue paths.
         foreach (glob($this->baseDir . '/*/*.json') ?: [] as $file) {
-            $raw = json_decode((string)file_get_contents($file), true);
-            if (is_array($raw) && isset($raw['window_start']) && $now - (int)$raw['window_start'] > 86400 * 8) {
+            $mtime = @filemtime($file);
+            if ($mtime !== false && $now - $mtime > 86400 * 7) {
                 @unlink($file);
             }
         }

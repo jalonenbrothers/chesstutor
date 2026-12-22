@@ -38,6 +38,12 @@ services:
       # Optional: export these to override config/config.php values. Empty
       # host values fall through to the file. OPENROUTER_DISABLED=1 turns
       # the AI tutor off entirely (always the offline setup answer).
+      # The front door behind the TLS-terminating Traefik router is HTTPS,
+      # and BROWSERS will present that origin even though Apache answers
+      # plain HTTP. The origin policy is anchored to this configured public
+      # origin, never to the PHP-observed backend transport (M4.3.1.1 P0-A),
+      # and the anonymous coach cookie is issued with the Secure attribute.
+      - CHESSTUTOR_PUBLIC_ORIGIN=https://chesstutorstarter.test
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - OPENROUTER_MODEL=${OPENROUTER_MODEL:-}
       - OPENROUTER_DISABLED=${OPENROUTER_DISABLED:-}
