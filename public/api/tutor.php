@@ -92,7 +92,7 @@ $config = AppConfig::openrouter();
 $key = $config['api_key'];
 $model = $config['model'];
 if (!$key || !$model) {
-    send(200, 'The board and guided lessons work offline. To enable AI explanations, copy config/config.php.example to config/config.php (or config/.env.example to config/.env) and set OPENROUTER_API_KEY and OPENROUTER_MODEL. Until Stockfish is integrated, AI replies will be general chess coaching rather than verified move analysis.', 'setup');
+    send(200, 'The board, lessons and analysis work offline. To enable AI explanations, copy config/config.php.example to config/config.php (or config/.env.example to config/.env) and set OPENROUTER_API_KEY and OPENROUTER_MODEL. AI replies are general chess coaching only — verified move analysis comes from the Analyse button, never from this text.', 'setup');
 }
 try {
     // Free-model routers like 'openrouter/free' can take 10-60+ seconds; the

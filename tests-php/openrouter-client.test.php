@@ -196,3 +196,22 @@ t('reasoning that starves the visible answer is reported as truncation, not sile
         check(str_contains($e->getMessage(), 'finish_reason'), 'server log names the truncation signal');
     }
 });
+
+t('syntactically valid content still fails closed when the provider reports a length finish (P3-H)', function () {
+    require_once __DIR__ . '/../src/Tutor/OpenRouterProvider.php';
+    require_once __DIR__ . '/../src/Tutor/TutorProvider.php';
+    // A lucky parse boundary must not be mistaken for a complete reply.
+    $validButCut = json_encode(['choices' => [[
+        'message' => ['content' => '{"schema_version":1,"context_id":"ctx-1-2a3b4c5d","style":"direct","selected_fact_ids":["f1"],"suggested_move_ids":[],"question_id":"","next_action":"keep_exploring"}'],
+        'finish_reason' => 'length'
+    ]]]);
+    $suspicious = new TutorHttpResult(true, 200, $validButCut);
+    $provider = new OpenRouterProvider('test-key', 'test/model', 55, fn(): TutorHttpResult => $suspicious);
+    try {
+        $provider->complete([['role' => 'user', 'content' => 'x']], ['type' => 'object']);
+        check(false, 'a length finish must never be accepted as complete');
+    } catch (TutorProviderException $e) {
+        check($e->errorCode === TutorProviderException::CODE_BAD_RESPONSE, 'length finish fails closed');
+        check(str_contains($e->getMessage(), 'truncated'), 'the log classifies it as truncation');
+    }
+});

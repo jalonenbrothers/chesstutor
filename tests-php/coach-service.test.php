@@ -189,14 +189,15 @@ t('model answers repeating the same id are rejected and fall back (P2-H)', funct
         'duplicated move ids must not render twice');
 });
 
-t('a schema-valid but empty model reply renders authored content, not a bare preamble (P2)', function () {
+t('a schema-valid but empty model reply renders authored content, never a bare preamble (P2)', function () {
     $empty = serviceWith(fn(): array => [
         'schema_version' => 1, 'context_id' => 'ctx-7-1a2b3c4d', 'style' => 'socratic',
         'selected_fact_ids' => [], 'suggested_move_ids' => [],
         'question_id' => '', 'next_action' => 'setup_again'
     ]);
     $result = $empty->coach(SAMPLE_CONTEXT);
-    check($result['mode'] === 'ai', 'schema-valid emptiness is still an ai reply');
+    check($result['mode'] === 'fallback',
+        'attribution is honest: deterministic authored fallback content is labelled fallback (P3-H)');
     check(str_contains($result['message'], 'White to move.'),
         'empty selections degrade to the authored fallback content');
     check($result['message'] !== 'Here is what the position tells us.',
