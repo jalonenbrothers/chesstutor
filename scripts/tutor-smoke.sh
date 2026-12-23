@@ -166,7 +166,7 @@ start_budget_server() {
   CHESSTUTOR_TEST_TRANSPORT="$(pwd)/tests/fixtures/fake-openrouter-transport.php" \
   OPENROUTER_API_KEY='sk-or-dummy-key-for-tests' OPENROUTER_MODEL='dummy/model' \
     COACH_SESSION_PER_MINUTE=500 COACH_SESSION_PER_DAY=500 COACH_IP_PER_MINUTE=500 \
-    php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
+    APP_ENV=development php -S "127.0.0.1:${PORT}" -t public >/dev/null 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 50); do
     curl -s -o /dev/null "$BASE/" && break
