@@ -227,7 +227,9 @@ $provider = new OpenRouterProvider($config['api_key'], $config['model'], $timeou
 // denial releases everything reserved before it, so no booking leaks. All
 // limits are trusted server configuration; the browser is never consulted.
 // ---------------------------------------------------------------------------
-$budget = BudgetConfig::fromEnv();
+// The request-input bound that sizes the worst-case reservation: a policy
+// input from the endpoint's enforced body cap, never client input.
+$budget = BudgetConfig::fromEnv(MAX_BODY_BYTES);
 if ($budget === null) {
     // Invalid configuration fails closed: no call is made, the user is not
     // told configuration details, offline play stays unaffected.

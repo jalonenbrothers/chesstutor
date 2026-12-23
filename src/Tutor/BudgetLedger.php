@@ -34,12 +34,22 @@ interface BudgetLedger
 
     /**
      * End a reservation and charge it: the actual amount when known and
-     * plausible, else the reserved worst case (conservative retention —
-     * timeouts and unknown usage never refund the reserve).
+     * within the reserve; the reserved worst case when usage is unknown,
+     * malformed or negative (conservative retention — timeouts and unknown
+     * usage never refund a possibly-billable attempt). An actual amount
+     * ABOVE the reserve is a budget-overrun incident: the real total is
+     * recorded, the scope is halted (reserve() denies until the daily
+     * window rolls) and the server log carries the alarm — never a silent
+     * normal settlement (M4.3.2.1 P1-B).
      */
     public function settle(string $scope, string $key, string $id, ?int $actualAmount, int $amount, int $now): void;
 
-    /** End a reservation without charging (pre-flight failure). */
+    /**
+     * End a reservation without charging (pre-flight failure). Best effort:
+     * when the release cannot be persisted the reservation stays recorded
+     * and is charged in full at its lease expiry by the documented crash
+     * policy — the conservative side, never an unbooking-by-ignorance.
+     */
     public function release(string $scope, string $key, string $id, int $now): void;
 }
 
@@ -57,11 +67,19 @@ final class FileBudgetLedger implements BudgetLedger
             return ['id' => null, 'reason' => 'storage', 'retry_after' => null]; // misconfiguration denies
         }
         $id = bin2hex(random_bytes(8));
+        $overrun = false;
         try {
-            $entry = $this->locked($this->fileFor('budget_' . $scope, $key), function (array $entry) use ($amount, $cap, $now, $ttlSeconds, $id): array {
+            $entry = $this->locked($this->fileFor('budget_' . $scope, $key), function (array $entry) use ($amount, $cap, $now, $ttlSeconds, $id, &$overrun): array {
                 $entry = $this->expireReservations($entry, $now);
                 if ($now - $entry['window_start'] >= self::WINDOW_SECONDS) {
                     $entry = ['spent' => 0, 'window_start' => $now, 'reservations' => []];
+                }
+                if (!empty($entry['overrun'])) {
+                    // Emergency cutoff (M4.3.2.1 P1-B): an earlier call spent
+                    // above its reserve on this scope; halt admissions until
+                    // the daily window rolls. Record nothing, admit nothing.
+                    $overrun = true;
+                    return $entry;
                 }
                 $inflight = 0;
                 foreach ($entry['reservations'] as $reservation) {
@@ -75,6 +93,13 @@ final class FileBudgetLedger implements BudgetLedger
         } catch (QuotaStoreException $error) {
             error_log('[chess-tutor] budget ledger failure: ' . $error->getMessage());
             return ['id' => null, 'reason' => 'storage', 'retry_after' => null];
+        }
+        if ($overrun) {
+            return [
+                'id' => null,
+                'reason' => 'overrun',
+                'retry_after' => max(1, self::WINDOW_SECONDS - ($now - $entry['window_start']))
+            ];
         }
         if (isset($entry['reservations'][$id])) {
             return ['id' => $id, 'reason' => null, 'retry_after' => null];
@@ -91,12 +116,25 @@ final class FileBudgetLedger implements BudgetLedger
         try {
             $this->locked($this->fileFor('budget_' . $scope, $key), function (array $entry) use ($id, $actualAmount, $amount): array {
                 if (isset($entry['reservations'][$id])) {
-                    // Charge the actual usage only when it is known and no
-                    // larger than the reserved worst case; anything else
-                    // (null, negative, larger) retains the conservative
-                    // reservation in full.
-                    $charge = ($actualAmount !== null && $actualAmount >= 0 && $actualAmount <= $amount)
-                        ? $actualAmount : $amount;
+                    if ($actualAmount !== null && $actualAmount < 0) {
+                        $actualAmount = null; // distrust: settle conservatively
+                    }
+                    if ($actualAmount !== null && $actualAmount > $amount) {
+                        // Budget-overrun incident (M4.3.2.1 P1-B): the provider
+                        // spent above the reserved worst case. Record at least
+                        // the real reported total, halt this scope's admissions
+                        // until the window rolls, and raise the alarm. The
+                        // under-reserve call is already spent money — the job
+                        // left is honest accounting and stopping more.
+                        $entry['overrun'] = true;
+                        $charge = $actualAmount;
+                        error_log("[chess-tutor] budget overrun incident: {$actualAmount} tokens reported against a {$amount}-token reservation; admissions halted until the window rolls");
+                    } else {
+                        // Known usage within the reserve, or unknown/malformed
+                        // usage (null): charge the actual when plausible, else
+                        // retain the conservative reservation in full.
+                        $charge = ($actualAmount !== null && $actualAmount <= $amount) ? $actualAmount : $amount;
+                    }
                     unset($entry['reservations'][$id]);
                     $entry['spent'] += $charge;
                 }
@@ -116,8 +154,8 @@ final class FileBudgetLedger implements BudgetLedger
                 unset($entry['reservations'][$id]);
                 return $entry;
             });
-        } catch (QuotaStoreException $error) { // expires uncharged: pre-flight failure
-            error_log('[chess-tutor] budget release failed: ' . $error->getMessage());
+        } catch (QuotaStoreException $error) { // unbookable: stays recorded, expires fully charged
+            error_log('[chess-tutor] budget release failed; reservation expires charged in full: ' . $error->getMessage());
         }
     }
 
@@ -145,7 +183,8 @@ final class FileBudgetLedger implements BudgetLedger
             return ['spent' => 0, 'window_start' => $now, 'reservations' => []];
         }
         if (!is_int($entry['spent'] ?? null) || !is_int($entry['window_start'] ?? null)
-            || !is_array($entry['reservations'] ?? null)) {
+            || !is_array($entry['reservations'] ?? null)
+            || (isset($entry['overrun']) && !is_bool($entry['overrun']))) {
             throw new QuotaStoreException('malformed budget ledger payload');
         }
         foreach ($entry['reservations'] as $reservation) {

@@ -24,6 +24,22 @@ function ledger(): FileBudgetLedger
     return new FileBudgetLedger(sys_get_temp_dir() . '/chesstutor-budget-test-' . bin2hex(random_bytes(4)));
 }
 
+/** Ledger with an inspectable base directory (white-box assertions). */
+function ledgerAt(): array
+{
+    $dir = sys_get_temp_dir() . '/chesstutor-budget-test-' . bin2hex(random_bytes(4));
+    return [new FileBudgetLedger($dir), $dir];
+}
+
+/** Raw persisted entry for a scope key, or null when nothing was stored. */
+function ledgerEntry(string $dir, string $key): ?array
+{
+    $file = $dir . '/budget_global/' . hash('sha256', $key) . '.json';
+    $raw = @file_get_contents($file);
+    $decoded = $raw === false ? null : json_decode($raw, true);
+    return is_array($decoded) ? $decoded : null;
+}
+
 const VALID_STRUCTURED_REPLY = [
     'schema_version' => 1,
     'context_id' => 'ctx-7-1a2b3c4d',
@@ -94,14 +110,36 @@ t('settlement charges known usage and retains the reserve for unknown usage', fu
     check($overflow['id'] === null, 'budget is exactly consumed');
 });
 
-t('implausible provider totals settle at the worst case, never above it', function () {
+t('usage above the reserve is a recorded overrun incident, never silent settlement', function () {
+    [$book, $dir] = ledgerAt();
+    $slot = $book->reserve('global', 'tokens', 100, 5000, 1000, 60);
+    $book->settle('global', 'tokens', $slot['id'], 150, 100, 1001); // reserved+50
+    $entry = ledgerEntry($dir, 'tokens');
+    check(($entry['spent'] ?? 0) === 150, 'the actual reported use is recorded, not clamped down');
+    check(!empty($entry['overrun']), 'the entry is marked as an over-reserve incident');
+    $next = $book->reserve('global', 'tokens', 1, 5000, 1010, 60);
+    check($next['id'] === null, 'no further admission after an overrun');
+    check(($next['reason'] ?? '') === 'overrun', 'the denial is typed as the emergency cutoff');
+    check(($next['retry_after'] ?? 0) > 0 && $next['retry_after'] <= 86400,
+        'the cutoff is window-bounded, not permanent');
+    // the daily window rolls: a fresh day starts clean, honest about spend
+    $later = $book->reserve('global', 'tokens', 1, 5000, 1000 + 86400, 60);
+    check($later['id'] !== null, 'a new window admits again after the cutoff');
+    $entryAfter = ledgerEntry($dir, 'tokens');
+    check(empty($entryAfter['overrun']), 'window rollover clears the emergency cutoff');
+    check(($entryAfter['spent'] ?? -1) === 0
+        && [($entryAfter['reservations'][$later['id']]['amount'] ?? null)] === [1],
+        'a fresh window starts honest accounting from zero');
+});
+
+t('raw and malformed provider totals keep the conservative retention, except genuine overruns', function () {
     $book = ledger();
-    $slot = $book->reserve('global', 'tokens', 100, 100, 1000, 60);
-    $book->settle('global', 'tokens', $slot['id'], 123456, 100, 1001); // excessive: clamp to reserve
-    $none = $book->reserve('global', 'tokens', 1, 100, 1010, 60);
-    check($none['id'] === null, 'settlement never charges above the reserved worst case');
-    $book->settle('global', 'tokens', 'unknown-id', 50, 100, 1011); // unknown reservations are a no-op
-    check(true, 'settling an unknown reservation is a safe no-op');
+    $kept = $book->reserve('global', 'tokens', 100, 10000, 1000, 60);
+    $book->settle('global', 'tokens', $kept['id'], -5, 100, 1001); // negative: distrust, retain
+    $none = $book->settle('global', 'tokens', 'unknown-id', 50, 100, 1002); // unknown reservation: safe no-op
+    check($none === null, 'settling an unknown reservation is a no-op');
+    $still = $book->reserve('global', 'tokens', 10000 - 100, 10000, 1010, 60);
+    check($still['id'] !== null, 'unknown usage retains the full reserve and frees nothing');
 });
 
 t('releases before the flight are uncharged; expired crashed leases charge in full', function () {
@@ -155,11 +193,11 @@ t('misconfigured amount/cap parameters deny without touching the store', functio
 t('budget configuration validates strictly and fails closed on garbage', function () {
     putenv('COACH_GLOBAL_DAILY_REQUESTS=25');
     putenv('COACH_GLOBAL_DAILY_TOKENS=50000');
-    putenv('COACH_WORST_CASE_TOKENS=4096');
+    putenv('COACH_WORST_CASE_TOKENS=20000');
     $good = BudgetConfig::fromEnv();
     check($good !== null, 'valid overrides parse');
     check($good->globalDailyRequests === 25 && $good->globalDailyTokens === 50000
-        && $good->worstCaseTokensPerRequest === 4096, 'values are the configured ones');
+        && $good->worstCaseTokensPerRequest === 20000, 'values are the configured ones');
     putenv('COACH_GLOBAL_DAILY_TOKENS=not-a-number');
     check(BudgetConfig::fromEnv() === null, 'a non-numeric override fails closed');
     putenv('COACH_GLOBAL_DAILY_TOKENS=-5');
@@ -167,11 +205,35 @@ t('budget configuration validates strictly and fails closed on garbage', functio
     putenv('COACH_GLOBAL_DAILY_TOKENS=50000');
     putenv('COACH_WORST_CASE_TOKENS=0');
     check(BudgetConfig::fromEnv() === null, 'a zero worst-case override fails closed');
-    putenv('COACH_WORST_CASE_TOKENS=4096');
+    putenv('COACH_WORST_CASE_TOKENS=20000');
     check(BudgetConfig::fromEnv() !== null, 'restored configuration parses again');
     foreach (['COACH_GLOBAL_DAILY_REQUESTS', 'COACH_GLOBAL_DAILY_TOKENS', 'COACH_WORST_CASE_TOKENS'] as $name) {
         putenv($name);
     }
+});
+
+t('the worst-case reserve must cover the tested request-input + provider-output ceiling (P1-B)', function () {
+    foreach (['COACH_GLOBAL_DAILY_REQUESTS', 'COACH_GLOBAL_DAILY_TOKENS', 'COACH_WORST_CASE_TOKENS'] as $name) {
+        putenv($name);
+    }
+    check(BudgetConfig::fromEnv() !== null, 'the default policy satisfies its own ceiling');
+    // A tighter deployment body cap lowers the ceiling accordingly: a request
+    // body cheap enough to bound must make room for the provider caps.
+    putenv('COACH_WORST_CASE_TOKENS=6144'); // the old unproven default
+    check(BudgetConfig::fromEnv() === null,
+        'a worst case below the defensible ceiling fails closed, never guesses');
+    putenv('COACH_WORST_CASE_TOKENS=' . (string)BudgetConfig::minimumWorstCaseTokens(8192));
+    check(BudgetConfig::fromEnv() !== null, 'the exact ceiling is accepted');
+    check((string)BudgetConfig::minimumWorstCaseTokens(4096) === (string)(4096
+        + BudgetConfig::PROMPT_FRAMING_SLACK_TOKENS + BudgetConfig::PROVIDER_OUTPUT_CEILING_TOKENS),
+        'the ceiling composes from body bytes, framing slack and provider caps');
+    putenv('COACH_WORST_CASE_TOKENS');
+});
+
+t('provider caps stay reconciled with the budget ceiling constants (P1-B)', function () {
+    check(BudgetConfig::PROVIDER_OUTPUT_CEILING_TOKENS
+        === OpenRouterProvider::MAX_OUTPUT_TOKENS + OpenRouterProvider::MAX_REASONING_TOKENS,
+        'raising provider caps without raising the budget ceiling fails here');
 });
 
 t('defaults apply when nothing is configured, and no browser input exists in the decision', function () {
@@ -182,6 +244,8 @@ t('defaults apply when nothing is configured, and no browser input exists in the
     check($defaults !== null, 'defaults are always valid');
     check($defaults->globalDailyRequests >= 1 && $defaults->globalDailyTokens >= 1
         && $defaults->worstCaseTokensPerRequest >= 1, 'default budgets are sane positive bounds');
+    check($defaults->worstCaseTokensPerRequest >= BudgetConfig::minimumWorstCaseTokens(8192),
+        'the default worst case is a tested upper bound, not a wish');
 });
 
 t('provider usage capture reports validated totals with the reply (M4.3.2)', function () {
