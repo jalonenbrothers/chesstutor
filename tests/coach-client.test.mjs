@@ -137,6 +137,72 @@ test('malformed envelopes are refused, not rendered', async () => {
   }
 });
 
+test('429/503 envelopes surface their safe student copy and retry hint (P2-G)', async () => {
+  const built = practiceContext();
+  const board = liveBoard();
+  const dailyLimited = {
+    message: 'You have used today’s coach questions. Offline hints, lessons and analysis still work — new questions unlock tomorrow!',
+    mode: 'error', context_id: '', schema_version: 1, retry_after_seconds: 85826
+  };
+  let calls = 0;
+  const limited = clientWithFetch(async () => {
+    calls += 1;
+    return { ok: false, status: 429, json: async () => dailyLimited };
+  });
+  const result = await limited.askCoach(built.context, { getCurrentState: () => board });
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'http-429');
+  assert.equal(result.serverMessage, dailyLimited.message, 'the bounded student copy rides along');
+  assert.equal(result.retryAfterSeconds, 85826, 'the honest day-bounded hint rides along');
+  assert.equal(calls, 1, 'a paid endpoint is never auto-retried');
+
+  const resting = {
+    message: 'Coach Pip is resting for a moment. Offline hints, lessons and board analysis still work.',
+    mode: 'error', context_id: '', schema_version: 1
+  };
+  const unavailable = clientWithFetch(async () => ({ ok: false, status: 503, json: async () => resting }));
+  const rest = await unavailable.askCoach(built.context, { getCurrentState: () => board });
+  assert.equal(rest.error, 'http-503');
+  assert.equal(rest.serverMessage, resting.message);
+  assert.equal(rest.retryAfterSeconds, undefined, 'no retry hint is invented on 503');
+});
+
+test('envelope trust is defensive: oversized, malformed or bogus fields degrade', async () => {
+  const built = practiceContext();
+  const board = liveBoard();
+  const hostile = [
+    { ...{}, message: 'x'.repeat(401), retry_after_seconds: 30 },           // oversized copy
+    { message: 'looks fine\x1B[31mred\x1B[39m', retry_after_seconds: 30 },  // control chars hidden in copy
+    { message: ['not', 'a', 'string'], retry_after_seconds: 30 },           // wrong type
+    { message: 'fine', retry_after_seconds: 999999999 },                    // unbounded hint
+    { message: 'fine', retry_after_seconds: 0 },                             // non-positive hint
+    { message: 'fine', retry_after_seconds: '30s' }                         // wrong type hint
+  ];
+  for (const payload of hostile) {
+    const client = clientWithFetch(async () => ({ ok: false, status: 429, json: async () => payload }));
+    const result = await client.askCoach(built.context, { getCurrentState: () => board });
+    assert.equal(result.error, 'http-429');
+    if (payload.message === 'fine') {
+      assert.equal(result.serverMessage, 'fine', 'valid copy still renders');
+      assert.equal(result.retryAfterSeconds, undefined, `the invalid hint is dropped: ${JSON.stringify(payload.retry_after_seconds)}`);
+    } else {
+      assert.equal(result.serverMessage, undefined, `the invalid copy is dropped: ${JSON.stringify(payload.message).slice(0, 40)}`);
+    }
+  }
+  // statuses without an interesting envelope keep the plain transport error
+  const rejected = clientWithFetch(async () => ({
+    ok: false, status: 429,
+    json: async () => { throw new SyntaxError('not json'); }
+  }));
+  assert.equal((await rejected.askCoach(built.context, { getCurrentState: () => board })).error, 'http-429');
+  const forbidden = clientWithFetch(async () => ({
+    ok: false, status: 403, json: async () => ({ message: 'AI coaching is unavailable for this request.', mode: 'error' })
+  }));
+  const denied = await forbidden.askCoach(built.context, { getCurrentState: () => board });
+  assert.equal(denied.error, 'http-403');
+  assert.equal(denied.serverMessage, undefined, 'copy is only mapped for the documented 429/503 envelopes');
+});
+
 test('transport and abort failures surface typed errors; the signal is forwarded', async () => {
   const built = practiceContext();
   const board = liveBoard();

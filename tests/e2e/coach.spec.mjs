@@ -248,6 +248,60 @@ test('an unreachable tutor renders the authored offline answer without holding t
   await expect(page.locator('#coach-explain')).toContainText('Explain this position');
 });
 
+test('a daily-limit 429 paints its student copy exactly once, never a retry (P2-G)', async ({ page }) => {
+  await page.goto('/');
+  let coachCalls = 0;
+  await page.route(COACH, async route => {
+    coachCalls += 1;
+    await route.fulfill({
+      status: 429,
+      json: {
+        message: 'You have used today’s coach questions. Offline hints, lessons and analysis still work — new questions unlock tomorrow!',
+        mode: 'error', context_id: '', schema_version: 1, retry_after_seconds: 85826
+      }
+    });
+  });
+  await page.click('#coach-explain');
+  await expect(page.locator('#coach-message')).toContainText('unlock tomorrow');
+  await expect(page.locator('#coach-source')).toContainText('Tutor unavailable');
+  await expect(page.locator('#coach-explain')).toContainText('Explain this position');
+  await page.waitForTimeout(300); // no silent re-request may happen
+  expect(coachCalls).toBe(1, 'a paid endpoint is never auto-retried');
+});
+
+test('a breather 429 and a resting 503 paint their bounded envelopes (P2-G)', async ({ page }) => {
+  await page.goto('/');
+  let coachCalls = 0;
+  await page.route(COACH, async route => {
+    coachCalls += 1;
+    await route.fulfill({
+      status: 429,
+      json: {
+        message: 'The coach is taking a short breather — please try again in a moment.',
+        mode: 'error', context_id: '', schema_version: 1, retry_after_seconds: 30
+      }
+    });
+  });
+  await page.click('#coach-explain');
+  await expect(page.locator('#coach-message')).toContainText('short breather');
+  await expect(page.locator('#coach-explain')).toContainText('Explain this position');
+
+  await page.route(COACH, async route => {
+    coachCalls += 1;
+    await route.fulfill({
+      status: 503,
+      json: {
+        message: 'Coach Pip is resting for a moment. Offline hints, lessons and board analysis still work.',
+        mode: 'error', context_id: '', schema_version: 1
+      }
+    });
+  });
+  await page.click('#coach-explain');
+  await expect(page.locator('#coach-message')).toContainText('resting for a moment');
+  await expect(page.locator('#coach-source')).toContainText('Tutor unavailable');
+  expect(coachCalls).toBe(2, 'each click: exactly one request, no hidden retries');
+});
+
 test('coach actions never paint or fire while reviewing', async ({ page }) => {
   await page.goto('/');
   await clickMove(page, 'e2', 'e4');

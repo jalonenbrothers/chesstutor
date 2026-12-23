@@ -126,6 +126,26 @@ test('unreachable tutors render the position-specific authored answer (P2-D)', a
   assert.equal(controller.busy, false);
 });
 
+test('validated 429/503 envelopes paint their pre-approved copy, never a retry (P2-G)', async () => {
+  const { controller, painted, sources } = harness({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 429,
+      json: async () => ({
+        message: 'You have used today’s coach questions. Offline hints, lessons and analysis still work — new questions unlock tomorrow!',
+        mode: 'error', context_id: '', schema_version: 1, retry_after_seconds: 85826
+      })
+    })
+  });
+  await controller.explain();
+  assert.ok(painted.some(text => text.includes('unlock tomorrow')),
+    'the helpful daily-limit copy replaces the generic offline note');
+  assert.equal(sources.at(-1), 'Tutor unavailable');
+  assert.equal(controller.busy, false, 'the panel releases without any auto-retry');
+  assert.ok(!painted.some(text => text.includes('offline right now')),
+    'the generic offline answer is not painted over the better envelope copy');
+});
+
 test('a locally rejected request supersedes an in-flight one (P3-H)', async () => {
   const { controller, painted } = harness({
     getQuestion: () => 'x'.repeat(300), // over the shared question bound: the build rejects

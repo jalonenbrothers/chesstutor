@@ -219,7 +219,9 @@ export class CoachController {
       } else if (result.error === 'stale' || result.error === 'invalid-state' || result.error === 'aborted') {
         return; // a newer owner already owns the message — repaint nothing
       } else {
-        this.onMessage(offlineAnswer(built.context));
+        // quota/limit envelopes carry pre-approved student copy worth more
+        // than the generic offline note (P2-G); never retried automatically.
+        this.onMessage(result.serverMessage ?? offlineAnswer(built.context));
         this.onSource('Tutor unavailable');
         this.#labelled = true;
       }
