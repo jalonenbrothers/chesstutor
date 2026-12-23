@@ -24,12 +24,16 @@ services:
       - "127.0.0.1:8083:80"
     environment:
       - APP_ENV=development
-      # Governance storage (anonymous sessions, quota buckets, in-flight
-      # slots) lives OUTSIDE the web root and outside the bind mount: the
-      # checkout can be unwritable for the PHP worker (www-data), and a
-      # root-owned file planted in var/quota by any root-run CLI would brick
-      # admission. /var/tmp is writable in the base image; keys self-expire,
-      # so losing them on container replacement is harmless. Coaches only.
+      # Governance storage (session signing secret, anonymous session/quota
+      # buckets, concurrency leases, BudgetLedger daily counters) lives
+      # OUTSIDE the web root: the checkout can be unwritable for the PHP
+      # worker (www-data), and a root-owned file planted in var/quota by any
+      # root-run CLI would brick admission. The named volume below keeps the
+      # store across container replacement (M4.3.2.1 P1-A): a supposedly
+      # daily global budget must NOT reset when the container is recreated.
+      # The directory is pre-created www-data-owned in the image so the
+      # volume inherits working ownership; keep this deployment single-host
+      # single-instance — the store's atomicity relies on local flock.
       - CHESSTUTOR_QUOTA_DIR=/var/tmp/chesstutor-quota
       - MYSQL_HOST=${MYSQL_HOST:-chesstutor-db}
       - MYSQL_USER=${MYSQL_USER:-chesstutor}
@@ -50,6 +54,11 @@ services:
     volumes:
       - .:/var/www/html
       - ./apache.conf:/etc/apache2/sites-enabled/000-default.conf:ro
+      # Persistent governance store (M4.3.2.1 P1-A): keeps the daily budget
+      # ledger, quota buckets and session signing secret across container
+      # replacement. Named (not bind): never creates root-owned state files
+      # inside the source checkout.
+      - chesstutor_governance:/var/tmp/chesstutor-quota
     depends_on:
       mysql:
         condition: service_healthy
@@ -103,3 +112,4 @@ networks:
 
 volumes:
   mysql_data:
+  chesstutor_governance:

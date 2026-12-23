@@ -36,6 +36,8 @@ jobs:
           docker build -t chesstutor-test .
           docker run --rm -v "$PWD":/var/www/html --entrypoint php chesstutor-test scripts/run-php-tests.php
           docker run --rm -v "$PWD":/var/www/html --entrypoint bash chesstutor-test scripts/tutor-smoke.sh
+      - name: Governance state persists across full container replacement (M4.3.2.1 P1-A)
+        run: scripts/docker-governance-check.sh chesstutor-test
       - name: AI endpoint contract smoke (dev gate, production gate, validation)
         run: scripts/tutor-smoke.sh
       - name: Install Playwright browsers
