@@ -1,14 +1,16 @@
 import { test, expect } from '@playwright/test';
 
 /**
- * HTTP contract of the development-gated legacy tutor endpoint. The learner
- * UI no longer calls this route (M4.2.1 P1-C routes all user-facing coaching
- * through the structured /api/coach.php contract); these tests keep the
- * endpoint's dev-only contract honest until it is retired or brought under
- * full public-call governance in M4.3. The test server runs without an
- * OpenRouter key, so a valid request gets the offline setup message.
- * Production-mode denial (403) is covered by scripts/tutor-smoke.sh, which
- * boots its own server.
+ * HTTP contract of the retired legacy tutor endpoint (M4.3.2.1 P1-C). The
+ * learner UI never calls this route (M4.2.1 P1-C routes all user-facing
+ * coaching through /api/coach.php); the former direct OpenRouter call —
+ * which bypassed sessions, rate limits, concurrency caps and the budget
+ * ledger — is gone, so the route is non-billable by construction: with or
+ * without a configured key every valid request gets the same deprecation
+ * answer. Method/encoding/validation rejections keep their original
+ * shapes. Production-mode denial (403) is covered by scripts/tutor-smoke.sh,
+ * which boots its own server with a configured key and proves no provider
+ * call happens there either.
  */
 const VALID_BODY = {
   fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
@@ -16,12 +18,13 @@ const VALID_BODY = {
   question: 'What beginner idea should I practise?'
 };
 
-test('a valid request without an API key gets the offline setup message', async ({ request }) => {
+test('a valid request gets the non-billable deprecation answer, never an AI reply', async ({ request }) => {
   const response = await request.post('/api/tutor.php', { data: VALID_BODY });
   expect(response.status()).toBe(200);
   const body = await response.json();
-  expect(body.mode).toBe('setup');
-  expect(body.message).toContain('offline');
+  expect(body.mode).toBe('deprecation');
+  expect(body.message).toContain('retired');
+  expect(body.message).toContain('offline hints still work');
   expect(body.message).not.toContain('Bearer');
 });
 

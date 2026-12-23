@@ -78,7 +78,7 @@ start_server development
 
 VALID_BODY='{"fen":"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1","last_move":"","question":"What should a beginner practise?"}'
 
-expect "valid request with no API key answers offline setup message" 200 \
+expect "valid legacy request answers the non-billable deprecation message" 200 \
   -X POST -H 'Content-Type: application/json' -d "$VALID_BODY" "$BASE/api/tutor.php"
 expect "GET is rejected with 405" 405 "$BASE/api/tutor.php"
 expect "malformed JSON is rejected" 400 \
@@ -148,6 +148,11 @@ expect_body "coach: offline fake renders the requested position's own facts (nev
   -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/practice-no-engine.json" "$BASE/api/coach.php"
 expect_body "coach: engine-line context renders its advisory move through the validated id" 200 'One possible move to consider is' \
   -X POST -H 'Content-Type: application/json' --data-binary "@tests/fixtures/coach-context/lesson-with-engine-metadata.json" "$BASE/api/coach.php"
+# Negative proof (M4.3.2.1 P1-C): even with a DUMMY KEY fully configured the
+# retired legacy tutor route must answer the non-billable deprecation copy,
+# never "ai" — the route has no provider client to spend money with.
+expect_body "legacy: the retired tutor route never reaches a provider even with a configured key" 200 'retired its direct AI calls' \
+  -X POST -H 'Content-Type: application/json' -d "$VALID_BODY" "$BASE/api/tutor.php"
 stop_server
 
 echo "== coach spending budgets (M4.3.2) =="
