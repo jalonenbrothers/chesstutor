@@ -1,11 +1,11 @@
 # M4.3 Threat Model and Public-Call API Policy
 
 **Status:** policy for the M4.3 implementation checkpoints. Originally
-written before code at M4.3.0; updated at M4.3.1.1 (corrective pass) and
-M4.3.2 (spending governance) so every section states observed, tested
-behaviour. It governs the two AI endpoints in
-`public/api/` — the canonical learner API `coach.php` and the legacy
-development-only `tutor.php` — and every component in `src/Tutor/`.
+written before code at M4.3.0; updated at M4.3.1.1 (corrective pass),
+M4.3.2 (spending governance) and M4.3.2.1 (review closure) so every
+section states observed, tested behaviour. It governs the two AI
+endpoints in `public/api/` — the canonical learner API `coach.php` and
+the retired legacy `tutor.php` — and every component in `src/Tutor/`.
 
 ## 1. Assets and trust boundaries
 
@@ -17,7 +17,7 @@ development-only `tutor.php` — and every component in `src/Tutor/`.
 | Teaching context (FEN, facts, ids, question) | POST body | **Untrusted.** Shape/bounds/enum-validated server-side; never chess-truth-verified (until M4.3.3). |
 | Model reply | OpenRouter → server | Untrusted. Rendered only through allowlisted ids and authored templates. |
 | Provider usage data | OpenRouter → server | Untrusted. Trusted only when well-formed and plausible; otherwise settled at the reserved worst case. |
-| Quota/budget state | `CHESSTUTOR_QUOTA_DIR` (default `var/quota`; Docker: `/var/tmp/chesstutor-quota`) — outside `public/` | Server-only. Atomic via file locking; storage faults deny (fail closed). |
+| Quota/budget state | `CHESSTUTOR_QUOTA_DIR` (default `var/quota`; Docker: the named `chesstutor_governance` volume at `/var/tmp/chesstutor-quota`) — outside `public/` | Server-only. Atomic via file locking; storage faults deny (fail closed). Persistent across container replacement on the configured volume; single-host/single-instance by design. |
 | Board state | Browser memory | Authoritative client-side; model output can never touch it. |
 
 The single hard rule preserved from M0: **model output never controls legal
@@ -45,12 +45,13 @@ moves**, and no money is ever spent without passing every gate below.
   versioned teaching context, validates it server-side, and returns strictly
   structured envelopes (`message`, `mode`, `context_id`, `schema_version`,
   plus `retry_after_seconds` on 429).
-- `POST /api/tutor.php` is **development-only legacy**: production answers 403
-  permanently. The learner UI no longer calls it (M4.2.1 P1-C); it stays behind
-  `APP_ENV=development` until retired or brought under the same governance in
-  a later checkpoint. **M4.3.2 spending governance intentionally does not
-  guard it** — `APP_ENV=development` is not authentication — so the M4.3.4
-  gate disables or retires the route before any public exposure.
+- `POST /api/tutor.php` is **retired and non-billable** (M4.3.2.1 P1-C):
+  production answers 403 permanently, and the route contains no provider
+  client at all, so even a development deployment with a configured key
+  cannot spend money through it — valid requests get the documented
+  deprecation answer pointing at the coach panel. The learner UI does not
+  call it (M4.2.1 P1-C); the smoke suite carries the negative proof (a
+  configured dummy key still gets the deprecation copy, never "ai").
 - Every rejection path returns a small, parseable JSON envelope with a
   pre-approved client message; internal diagnostics go to the server log only.
 - The development-only `CHESSTUTOR_TEST_TRANSPORT` seam stays inside the
@@ -72,9 +73,12 @@ moves**, and no money is ever spent without passing every gate below.
   expiry (≤24h), not by browser Max-Age alone.
 - The signing secret comes from `CHESSTUTOR_SESSION_SECRET` or a generated
   key file inside the (writable, web-root-external) governance store —
-  never a file path as a cryptographic stand-in. Without a usable secret
-  the per-session bucket degrades to the per-IP cohort (safe direction);
-  sessions are never invented from client input.
+  never a file path as a cryptographic stand-in. The key file is created
+  under an exclusive lock (M4.3.2.1 P2-E): parallel cold starts re-read
+  the winner and can never issue tokens signed with two different
+  secrets. Without a usable secret the per-session bucket degrades to
+  the per-IP cohort (safe direction); sessions are never invented from
+  client input.
 - The server stores only a salted **hash** of the id with quota counters —
   losing the store degrades to re-issuing sessions, never to identity loss.
 - **Rotation/retention:** records idle beyond 7 days are pruned
@@ -143,9 +147,13 @@ Defaults (configurable via env, never via client input):
   Secure under an HTTPS front door, even though the backend connection is
   plain HTTP.
 - Requests carrying `Origin` must match a trusted origin exactly; requests
-  without `Origin` must carry a matching `Referer`; neither header →
-  admitted as a non-browser client (still fully quota-bound, and incapable
-  of carrying a victim's cookie implicitly). `X-Forwarded-Proto` and
+  without `Origin` must carry a matching `Referer`; neither header → the
+  client is treated as a non-browser API client and admitted **only when
+  the origin policy itself is usable** (M4.3.2.1 P2-F): a malformed
+  configured origin — or a request from which no trusted origin can be
+  established at all — denies headerless clients as well. Authorized
+  headerless clients remain fully quota-bound and are incapable of
+  carrying a victim's cookie implicitly. `X-Forwarded-Proto` and
   arbitrary `Host` values are never blindly trusted.
 - Cookies are SameSite=Lax and never logged. No
   `Access-Control-Allow-Origin: *` on any credentialed endpoint.
@@ -163,32 +171,55 @@ renderer already labels provenance (`client_reported_facts`, "AI-assisted
 explanation" vs "Using offline chess facts"), and P3-H ensures fallback
 content is attributed as fallback.
 
-## 8. Spending governance (M4.3.2 — implemented)
+## 8. Spending governance (M4.3.2, corrected M4.3.2.1)
 
 - A model call happens **only after its conservative worst-case budget has
   been reserved atomically** against fixed daily windows: the global daily
-  token budget (per-request worst case =
-  `COACH_WORST_CASE_TOKENS`, default 6144) and the global daily request
-  count (`COACH_GLOBAL_DAILY_REQUESTS`, default 250). Per-session daily
-  limits ride the §5 session-day bucket.
+  token budget and the global daily request count
+  (`COACH_GLOBAL_DAILY_REQUESTS`, default 250). Per-request worst-case
+  (`COACH_WORST_CASE_TOKENS`, default 12288) is a **tested ceiling**, not a
+  hope: at least the endpoint's enforced request body cap (8 KiB, scored at
+  a pessimistic one token per byte) plus fixed prompt/schema framing plus
+  the provider's output and reasoning caps. A configured value below that
+  ceiling fails closed, and a test pins the provider constants against the
+  ceiling so they can never drift apart silently.
+- **Persistence:** the budget bounds are honest **as long as the configured
+  governance storage persists** — in the Docker runtime that is the named
+  `chesstutor_governance` volume (proven across full container
+  replacement by `scripts/docker-governance-check.sh` in CI); other
+  deployment paths must configure durable storage or accept reset-on-
+  restart budgets. Single-host/single-instance: the atomicity rides local
+  file locking.
 - **Reservation order** (no booking leaks): tokens → request count →
   concurrency slot; every downstream denial releases the earlier bookings
   uncharged. All three stores share the fail-closed semantics of §5.
-- **Settlement:** completed calls charge the provider-reported usage when it
-  is known, well-formed and no larger than the reserve; unknown usage —
-  timeouts, unreachable providers, fallback replies — retains the full
-  reserved worst case. A possibly billable attempt is never silently
+- **Settlement:** completed calls charge the provider-reported usage when
+  it is known, well-formed and within the reserve; unknown or malformed
+  usage — timeouts, unreachable providers, fallback replies — retains the
+  full reserved worst case. A possibly billable attempt is never silently
   refunded and never auto-retried.
+- **Overrun incidents (M4.3.2.1 P1-B):** provider usage ABOVE the
+  reservation is never a silent normal settlement. The real reported total
+  is recorded, the scope's admissions are **halted until the daily window
+  rolls** (an emergency cutoff, so an under-reserve cannot compound), and
+  the error log carries the alarm. The spent overage cannot be clawed
+  back — the response is honest accounting plus stopping.
 - **Crash accounting (documented policy):** a reservation whose holder dies
   keeps its hold until the lease expires, and is then charged in full at the
   next reserve touching that scope — so worker crashes can never cause
-  over-spending.
-- **Configuration fails closed:** non-numeric or non-positive budget
-  overrides deny every provider call (HTTP 500 with the generic envelope)
-  rather than guessing a fallback policy. `OPENROUTER_DISABLED` remains the
-  emergency kill switch (funnels to the offline setup answer). A separate
-  OpenRouter-side credit/key cap is mandatory defence in depth — token
-  ceilings alone do not guarantee a monetary ceiling across models/prices.
+  over-spending. The same policy covers a release that cannot be persisted.
+- **Client transport:** the browser renders the bounded 429/503 envelopes'
+  pre-approved student copy and retry hint (validated defensively:
+  length-, type- and character-checked), and never auto-retries the paid
+  endpoint (M4.3.2.1 P2-G).
+- **Configuration fails closed:** non-numeric, non-positive or below-ceiling
+  budget overrides deny every provider call (HTTP 500 with the generic
+  envelope) rather than guessing a fallback policy. `OPENROUTER_DISABLED`
+  remains the emergency kill switch (funnels to the offline setup answer).
+  A separate **OpenRouter-side credit/key cap is mandatory defence in
+  depth** — token ceilings alone do not guarantee a monetary ceiling
+  across models/prices, and the local counters only bound admissions, not
+  already-spent overages.
 - No hardcoded token prices; budgets are expressed in requests and tokens.
 - Everything the browser sends is untrusted: the client never influences
   model, endpoint, price, budget, token count or timeout.
@@ -224,7 +255,14 @@ content is attributed as fallback.
 | Two live long requests past 60 s | Reservations hold; a third call stays 429 |
 | Global daily token/request cap reached | Reservations denied pre-call with a distinguishable 429 |
 | Invalid budget configuration values | Fail closed: no provider call, generic envelope |
-| Settlement with known usage | Actual amount charged; unknown/excessive usage retains the worst case |
+| Worst-case override below the tested request+output ceiling | Fail closed: no provider call, generic envelope |
+| Provider usage above the reservation (overrun) | Real total recorded, server-log alarm, scope halted until the window rolls; never a silent settlement |
+| Settlement with known usage | Actual amount charged; unknown/malformed usage retains the worst case |
+| Legacy tutor route with a configured key | Non-billable deprecation answer; no provider client exists on the route |
+| Daily-limit / breather 429 and resting 503 envelopes | Browser paints the pre-approved student copy once; never auto-retries |
+| Malformed configured origin, headerless client | 403: no usable policy means no admission, with or without Origin/Referer |
+| Parallel cold starts racing the session-secret file | One lock winner; every worker signs with the same secret |
+| Container stop/start AND delete/recreate (Docker volume) | Exhausted daily budget still denies; signed sessions still verify |
 | Setup branch (no key) | No in-flight or budget reservation; still 429-bound per minute |
 | Production environment | 403 before any cookie, quota or session work |
 
