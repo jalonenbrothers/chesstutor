@@ -239,9 +239,25 @@ t('origin policy: a malformed configured public origin fails closed, never open'
         check(CoachAccessPolicy::originAllowed(['HTTP_HOST' => 'chesstutorstarter.test',
             'HTTPS' => 'on', 'HTTP_ORIGIN' => 'https://chesstutorstarter.test']) === false,
             'nothing is trusted when the configuration is invalid');
+        check(CoachAccessPolicy::originAllowed(['HTTP_HOST' => 'chesstutorstarter.test']) === false,
+            'a malformed origin also denies headerless clients (P2-F)');
     } finally {
         putenv('CHESSTUTOR_PUBLIC_ORIGIN');
     }
+});
+
+t('origin policy: headerless clients pass only under a usable configuration (P2-F)', function () {
+    putenv('CHESSTUTOR_PUBLIC_ORIGIN=https://chesstutorstarter.test');
+    try {
+        check(CoachAccessPolicy::originAllowed(['REMOTE_ADDR' => '203.0.113.9']) === true,
+            'a valid configured origin keeps admitting authorized headerless API clients');
+    } finally {
+        putenv('CHESSTUTOR_PUBLIC_ORIGIN');
+    }
+    check(CoachAccessPolicy::originAllowed(['HTTP_HOST' => 'localhost:8099', 'REMOTE_ADDR' => '127.0.0.1']) === true,
+        'a local dev server with a Host header still admits headerless clients');
+    check(CoachAccessPolicy::originAllowed(['REMOTE_ADDR' => '203.0.113.9']) === false,
+        'no usable origin policy at all fails closed for headerless clients');
 });
 
 t('client address: REMOTE_ADDR is canonical without proxy trust (P2-G)', function () {
@@ -311,6 +327,38 @@ t('the session secret comes from the dedicated env, else a generated key file in
         check(CoachAccessPolicy::sessionSecret($dir) === str_repeat('c', 64),
             'explicit env secret wins over the generated file');
         putenv('CHESSTUTOR_SESSION_SECRET');
+    } finally {
+        @unlink($dir . '/session-secret');
+        @rmdir($dir);
+    }
+});
+
+t('session secret initialization is concurrency-safe: parallel cold starts agree (P2-E)', function () {
+    $dir = sys_get_temp_dir() . '/chesstutor-secret-race-' . bin2hex(random_bytes(4));
+    $workers = 8;
+    $script = 'usleep(random_int(0, 40000));'
+        . ' require ' . var_export(__DIR__ . '/../src/Tutor/CoachAccessPolicy.php', true) . ';'
+        . ' echo CoachAccessPolicy::sessionSecret(' . var_export($dir, true) . ');';
+    try {
+        $procs = [];
+        $outputs = [];
+        for ($i = 0; $i < $workers; $i++) {
+            $pipes = [];
+            $procs[] = proc_open([PHP_BINARY, '-r', $script], [1 => ['pipe', 'w']], $pipes);
+            $outputs[] = $pipes[1];
+        }
+        $secrets = [];
+        foreach ($procs as $index => $proc) {
+            $secrets[] = trim((string)stream_get_contents($outputs[$index]));
+            fclose($outputs[$index]);
+            proc_close($proc);
+        }
+        check(count(array_unique($secrets)) === 1,
+            'every parallel first-request worker signs with the same secret');
+        check(preg_match('/\A[0-9a-f]{64}\z/', (string)$secrets[0]) === 1,
+            'the shared secret is a quality 32-byte hex key');
+        check(CoachAccessPolicy::sessionSecret($dir) === $secrets[0],
+            'the store keeps the winner after the race, exactly as re-read later');
     } finally {
         @unlink($dir . '/session-secret');
         @rmdir($dir);

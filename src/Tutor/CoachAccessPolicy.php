@@ -22,16 +22,18 @@ final class CoachAccessPolicy
 
     /**
      * Same-origin enforcement for browser requests: an explicit Origin must
-     * match a trusted origin exactly (Origin wins; Referer is the fallback);
-     * with neither header the client is non-browser and still fully
-     * quota-bound. Fail closed when nothing is trusted.
+     * match a trusted origin exactly (Origin wins; Referer is the fallback).
+     * Clients with neither header are authorized non-browser traffic only
+     * under a usable origin policy (P2-F): a malformed configured origin means
+     * nothing is trusted, so even headerless clients are denied; with no
+     * configured origin the observed Host must at least establish one.
      */
     public static function originAllowed(array $server): bool
     {
         $origin = (string)($server['HTTP_ORIGIN'] ?? '');
         $candidate = $origin !== '' ? $origin : (string)($server['HTTP_REFERER'] ?? '');
         if ($candidate === '') {
-            return true; // non-browser client: no origin to compare
+            return self::trustedOrigins($server) !== []; // no usable policy: fail closed
         }
         foreach (self::trustedOrigins($server) as $expected) {
             if (self::candidateMatches($candidate, $expected)) {
@@ -133,8 +135,11 @@ final class CoachAccessPolicy
     /**
      * Stable high-entropy secret for session tokens. Priority: the dedicated
      * CHESSTUTOR_SESSION_SECRET, then a generated key file inside the
-     * writable governance directory. Returns '' when no secret can be
-     * established — callers must then decline to issue sessions.
+     * writable governance directory. The file is created under an exclusive
+     * lock (P2-E): parallel cold starts race on one winner — every worker
+     * re-reads what the lock holder wrote, so two first requests can never
+     * end up signing with different secrets. Returns '' when no secret can
+     * be established — callers must then decline to issue sessions.
      */
     public static function sessionSecret(string $dir): string
     {
@@ -142,22 +147,36 @@ final class CoachAccessPolicy
         if ($env !== '') {
             return $env;
         }
-        $file = rtrim($dir, '/') . '/session-secret';
-        if (is_file($file)) {
-            $stored = (string)@file_get_contents($file);
-            if (preg_match('/\A[0-9a-f]{64}\z/', $stored) === 1) {
-                return $stored;
-            }
-        }
         if (!is_dir($dir) && !@mkdir($dir, 0770, true) && !is_dir($dir)) {
             return '';
         }
-        $generated = bin2hex(random_bytes(32));
-        if (@file_put_contents($file, $generated) === false) {
+        $file = rtrim($dir, '/') . '/session-secret';
+        $handle = @fopen($file, 'c+'); // create-if-missing, never truncate a winner
+        if ($handle === false) {
             return '';
         }
-        @chmod($file, 0640);
-        return $generated;
+        if (!flock($handle, LOCK_EX)) {
+            @fclose($handle);
+            return '';
+        }
+        try {
+            if (rewind($handle)) {
+                $stored = (string)stream_get_contents($handle);
+                if (preg_match('/\A[0-9a-f]{64}\z/', $stored) === 1) {
+                    return $stored; // the concurrent winner's (or the durable) secret
+                }
+            }
+            $generated = bin2hex(random_bytes(32));
+            if (!ftruncate($handle, 0) || !rewind($handle)
+                || fwrite($handle, $generated) === false || !fflush($handle)) {
+                return '';
+            }
+            @chmod($file, 0640);
+            return $generated;
+        } finally {
+            @flock($handle, LOCK_UN);
+            @fclose($handle);
+        }
     }
 
     /** Opaque 32-byte session id, hex encoded. Carries no identity. */
